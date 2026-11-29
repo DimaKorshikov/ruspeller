@@ -103,5 +103,11 @@
 - Отдельная версионированная раздача компактных языковых моделей с проверкой SHA-256 через `manifest.json`.
 - Подача рецепта в `conda-forge/staged-recipes`.
 
-### Этап 5 — `v1.0.0`: Заморозка контракта
+### Этап 5 — `v0.6.0` → `v0.7.0`: Мультиязычные тонкие биндинги поверх WASM и C-ABI
+Ядро Go + `C-ABI v1` + `WASM` остаётся единственным источником правды; тонкие обёртки переиспользуют готовые бинарники GitHub Releases (`.so`/`.dylib`/`.dll` и `.wasm`):
+- **Волна 1 (`v0.6.0`):** **TypeScript / JavaScript (`npm install ruspell`)** на базе WASM с полными `.d.ts` типами (раскладка и компактный спеллер в браузере, Node.js, Bun, Deno и Edge без нативной компиляции) + **PHP 8.x (`Composer`, `PHP FFI`)** для поисковых строк интернет-магазинов и CMS.
+- **Волна 2 (`v0.7.0`):** серверный **Node.js / Bun / Deno native FFI** (`koffi` / `bun:ffi` / `Deno.dlopen`), **C# / .NET 8+ (`NuGet`, `P/Invoke` `[LibraryImport]`)** и **Java / Kotlin (`Maven`, Panama FFM `java.lang.foreign`)**.
+- **По запросу:** `Rust` (`ruspell-sys`), `C/C++` (`libruspell.h` — уже доступен из коробки); прочие языки (1С, Ruby, Flutter) закрываются через HTTP API / Docker.
+
+### Этап 6 — `v1.0.0`: Заморозка контракта
 - Обкатка на реальных потоках поисковых запросов, каталогов и текстов; заморозка `Go API`, `ABIVersion=1`, `ModelSchemaVersion=1`.
