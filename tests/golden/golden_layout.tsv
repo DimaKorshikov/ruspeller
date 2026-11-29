@@ -1,0 +1,44 @@
+# input<TAB>expected<TAB>category
+# EN -> RU keyboard layout (pure & punctuation-preserving)
+ghbdtn vbh	привет мир	layout_basic
+Ghbdtn, vbh!	Привет, мир!	layout_case_punct
+rfr ltkf	как дела	layout_basic
+rfr ltkf?	как дела?	layout_punct
+gj;fkeqcnf	пожалуйста	layout_internal_punct
+[jhjij	хорошо	layout_leading_punct
+hf,jnf	работа	layout_internal_punct
+k.,k.	люблю	layout_trailing_punct
+'nj [jhjij	это хорошо	layout_leading_punct
+;bpym	жизнь	layout_leading_punct
+[kt,	хлеб	layout_boundary_punct
+c]tcnm	съесть	layout_hard_sign
+z gjitk d vfufpby	я пошел в магазин	layout_context_short
+regbnm ntktajy	купить телефон	layout_ecommerce
+crjkmrj cnjbn	сколько стоит	layout_ecommerce
+vjcrdf	москва	layout_city
+gfhjkm	пароль	layout_common
+yjdjcnb	новости	layout_common
+gjujlf	погода	layout_common
+# Mixed layout + protected brands / English
+regbnm iphone	купить iphone	layout_mixed_brand
+regbnm xiaomi bosch	купить xiaomi bosch	layout_mixed_brand
+# Zero-Harm: valid English words, global brands, tech terms (must NEVER break!)
+купить xiaomi bosch iphone	купить xiaomi bosch iphone	zero_harm_brand
+купить apple macbook pro	купить apple macbook pro	zero_harm_brand
+купить makita dewalt bosch	купить makita dewalt bosch	zero_harm_brand
+купить samsung galaxy s24	купить samsung galaxy s24	zero_harm_brand
+купить sony playstation	купить sony playstation	zero_harm_brand
+купить dyson philips braun	купить dyson philips braun	zero_harm_brand
+купить karcher stihl husqvarna	купить karcher stihl husqvarna	zero_harm_brand
+купить asus lenovo acer dell	купить asus lenovo acer dell	zero_harm_brand
+купить nike adidas puma reebok	купить nike adidas puma reebok	zero_harm_brand
+купить toyota honda nissan mazda	купить toyota honda nissan mazda	zero_harm_brand
+купить volkswagen skoda hyundai kia	купить volkswagen skoda hyundai kia	zero_harm_brand
+python docker github	python docker github	zero_harm_tech
+golang rust typescript react	golang rust typescript react	zero_harm_tech
+hello world	hello world	zero_harm_en
+madrid	madrid	zero_harm_city
+https://rulemma.ru/tools/	https://rulemma.ru/tools/	zero_harm_url
+Email: example@example.com Url: http://mascow.com	Email: example@example.com Url: http://mascow.com	zero_harm_url_email
+RTX-4070 WD-40 iPhone 16 Pro	RTX-4070 WD-40 iPhone 16 Pro	zero_harm_sku
+XVII век III II I	XVII век III II I	zero_harm_roman

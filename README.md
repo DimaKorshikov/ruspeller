@@ -63,8 +63,9 @@
 
 ## Документация
 
-- [ROADMAP.md](ROADMAP.md) — дорожная карта `v0.1.0` → `v1.0.0`, логика версионирования, Open Core и Gate-критерии.
+- [ROADMAP.md](ROADMAP.md) — дорожная карта `v0.1.0` → `v1.0.0`, логика версионирования, волны биндингов (Python, TS/JS, PHP, C#, Java, Rust) и Gate-критерии.
 - [docs/research/2026-11-29-landscape-and-architecture.md](docs/research/2026-11-29-landscape-and-architecture.md) — исследование рынка, точные метрики `SAGE` (`Yandex.Speller` vs `JamSpell` vs `Hunspell`), разбор архитектуры `JamSpell` и Яндекс.Спеллера, обоснование стека.
+- [docs/research/2026-11-29-cross-language-competitors-and-bindings.md](docs/research/2026-11-29-cross-language-competitors-and-bindings.md) — карта конкурентов во всех 8 языковых экосистемах, проверка доступности имени пакета и 2-контурный протокол бенчмарков.
 - [CHANGELOG.md](CHANGELOG.md) — история релизов.
 
 ## Лицензия

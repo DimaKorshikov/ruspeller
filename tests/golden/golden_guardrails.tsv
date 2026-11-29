@@ -1,0 +1,11 @@
+# input<TAB>expected<TAB>category
+https://example.com/shop?id=123	https://example.com/shop?id=123	url
+user@example.org	user@example.org	email
+#хэштег @username	#хэштег @username	tags
+кабель 256гб 12в 500мл	кабель 256гб 12в 500мл	digits_units
+видеокарта RTX-4070 и WD-40	видеокарта RTX-4070 и WD-40	sku
+артикул авп17х4534 ГОСТ-12	артикул авп17х4534 ГОСТ-12	alphanum
+XVII век Iа IIб III	XVII век Iа IIб III	roman_gost
+ноутбук б/у 8/256 c++	ноутбук б/у 8/256 c++	tech_symbols
+вайбовые видосы про промпты и нейросети	вайбовые видосы про промпты и нейросети	modern_ru_2026
+селлер на маркетплейсе с кэшбэком	селлер на маркетплейсе с кэшбэком	modern_ru_2026
