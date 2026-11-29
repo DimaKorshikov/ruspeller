@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 446" width="960" height="446" role="img" aria-label="Сравнение ruspell с конкурентами на RUSpellRU и MultidomainGold">
-<title>Бенчмарк ruspell 0.1.0-dev против прямых конкурентов: F1, Broken Rate, скорость и пик RSS</title>
+<title>Бенчмарк ruspell 0.1.0 против прямых конкурентов: F1, Broken Rate, скорость и пик RSS</title>
 <rect width="960" height="446" rx="14" fill="#FAF7F0" stroke="#E5DEC9" stroke-width="1"/>
 <text x="28" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="700" fill="#2E3538">Бенчмарк корректоров: F1 и порча чистых слов (Broken Rate)</text>
 <text x="28" y="60" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#6E7470">Отдельный процесс · Единый оценщик · RUSpellRU (2 008) и MultidomainGold (4 107) · Go GOMAXPROCS=1</text>
 <rect data-pill="1" x="676" y="15" width="260" height="26" rx="13" fill="#E7F0EA" stroke="#4F7D63" stroke-opacity="0.35"/>
-<text x="806" y="32" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" fill="#4F7D63">Safe: Broken 0.21% · 436k слов/с</text>
+<text x="806" y="32" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.2" font-weight="700" fill="#4F7D63">Safe: Broken 0.21% · 443k слов/с</text>
 <text x="28" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#6E7470">ДВИЖОК</text>
 <text x="264" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#6E7470">RUSPELLRU F1 (чем выше, тем лучше)</text>
 <text x="602" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#6E7470">MULTI F1</text>
@@ -13,25 +13,25 @@
 <text x="898" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#6E7470">ПИК RSS</text>
 <line x1="24" y1="102" x2="936" y2="102" stroke="#E5DEC9" stroke-width="1"/>
 <rect x="20" y="108" width="920" height="34" rx="8" fill="#F6E8E0"/>
-<text x="30" y="130" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#C46542">ruspell 0.1.0-dev (Safe, Go)</text>
+<text x="30" y="130" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#C46542">ruspell 0.1.0 (Safe, Go)</text>
 <rect x="264" y="117" width="270" height="18" rx="4" fill="#EFEADD"/>
 <rect x="264" y="117" width="215.9" height="18" rx="4" fill="#C46542"/>
 <text x="471.9" y="129.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#FFFFFF">44.0%</text>
 <text x="602" y="130" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#C46542">42.2%</text>
 <rect x="674" y="115" width="68" height="22" rx="11" fill="#E7F0EA"/>
 <text x="708" y="129.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#4F7D63">0.21%</text>
-<text x="808" y="130" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="700" fill="#C46542">436k</text>
-<text x="898" y="130" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="700" fill="#C46542">73.2 МБ</text>
+<text x="808" y="130" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="700" fill="#C46542">443k</text>
+<text x="898" y="130" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="700" fill="#C46542">72.9 МБ</text>
 <rect x="20" y="144" width="920" height="34" rx="6" fill="#FFFDF9" fill-opacity="0.55"/>
-<text x="30" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="500" fill="#2E3538">ruspell 0.1.0-dev (Balanced, Go)</text>
+<text x="30" y="166" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="500" fill="#2E3538">ruspell 0.1.0 (Balanced, Go)</text>
 <rect x="264" y="153" width="270" height="18" rx="4" fill="#EFEADD"/>
 <rect x="264" y="153" width="212.2" height="18" rx="4" fill="#4E7B99"/>
 <text x="468.2" y="165.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#FFFFFF">43.2%</text>
 <text x="602" y="166" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="500" fill="#4E7B99">39.5%</text>
 <rect x="674" y="151" width="68" height="22" rx="11" fill="#E7F0EA"/>
 <text x="708" y="165.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#4F7D63">0.31%</text>
-<text x="808" y="166" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#2E3538">384k</text>
-<text x="898" y="166" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#2E3538">72.0 МБ</text>
+<text x="808" y="166" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#2E3538">404k</text>
+<text x="898" y="166" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#2E3538">72.8 МБ</text>
 <text x="30" y="202" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="500" fill="#2E3538">Hunspell (spylls + ru_RU)</text>
 <rect x="264" y="189" width="270" height="18" rx="4" fill="#EFEADD"/>
 <rect x="264" y="189" width="144.8" height="18" rx="4" fill="#B8B09E"/>
@@ -58,7 +58,7 @@
 <text x="602" y="274" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="500" fill="#2E3538">13.2%</text>
 <rect x="674" y="259" width="68" height="22" rx="11" fill="#F9E6E1"/>
 <text x="708" y="273.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#A84A32">7.99%</text>
-<text x="808" y="274" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#2E3538">77k</text>
+<text x="808" y="274" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#2E3538">79k</text>
 <text x="898" y="274" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#6E7470">133 МБ</text>
 <rect x="20" y="288" width="920" height="34" rx="6" fill="#FFFDF9" fill-opacity="0.55"/>
 <text x="30" y="310" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="500" fill="#2E3538">autocorrect 2.6.1 (ru)</text>
@@ -88,5 +88,5 @@
 <text x="708" y="381.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#4F7D63">0.00%</text>
 <text x="808" y="382" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#2E3538">—</text>
 <text x="898" y="382" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10.8" font-weight="500" fill="#2E3538">20.4 МБ</text>
-<text x="28" y="430" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" fill="#6E7470">*Broken Rate — порча чистых слов на RUSpellRU (&lt; 0.5%). RSS ruspell после загрузки: 37.9 МБ (Heap 33.5 МБ). JamSpell: отказ SWIG на Python 3.12.</text>
+<text x="28" y="430" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.8" fill="#6E7470">*Broken Rate — порча чистых слов на RUSpellRU (&lt; 0.5%). RSS ruspell после загрузки: 40.4 МБ (Heap 33.5 МБ). JamSpell: отказ SWIG на Python 3.12.</text>
 </svg>

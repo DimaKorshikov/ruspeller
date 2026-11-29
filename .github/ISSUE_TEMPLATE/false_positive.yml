@@ -1,0 +1,49 @@
+name: Ложное исправление (Zero-Harm / False Positive)
+description: Сообщите, если ruspell испортил корректное слово, бренд, артикул, аббревиатуру или фразу
+title: "[FP] "
+labels: ["false-positive", "zero-harm"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Главный принцип `ruspell` — **Zero-Harm («не навреди»)**. Спасибо за репорт!
+        Минимальный воспроизводимый пример попадёт в золотой набор `tests/golden/`.
+  - type: textarea
+    id: input
+    attributes:
+      label: Исходная строка (вход)
+      placeholder: "Например: купить xiaomi и 15000 руб"
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Что вернул ruspell (фактический выход)
+      placeholder: "Например: купить xiaomi и 15000 рыб"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемый выход
+      placeholder: "Например: купить xiaomi и 15000 руб"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Метод и профиль
+      options:
+        - "Fix() / ProfileSafe (по умолчанию)"
+        - "FixWithOptions() / ProfileBalanced"
+        - "FixLayout()"
+        - "Check()"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия ruspell и модели
+      placeholder: "v0.1.0, model 2026.11.1"
+    validations:
+      required: false

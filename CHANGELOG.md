@@ -5,28 +5,36 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-29
+
+Первый публичный релиз `ruspell` — Zero-Harm корректора русских опечаток и неверной раскладки клавиатуры на чистом Go (`stdlib`, 0 зависимостей, MIT).
+
 ### Добавлено
 
-- Первичная инициализация публичного репозитория `ruspell` (MIT, Go `1.23`, 0 внешних зависимостей).
-- Контракт версионирования в `version.go` (`Version = "0.1.0-dev"`, `ABIVersion = 1`, `ModelSchemaVersion = 1`) и smoke-тест `version_test.go`.
-- Архитектурное исследование рынка, точных бенчмарков `AI Forever SAGE`, архитектуры `JamSpell` и Яндекс.Спеллера, а также обоснование выбора Go: `docs/research/2026-11-29-landscape-and-architecture.md`.
-- Исследование конкурентов по всем 8 языковым экосистемам (Python, Go, JS/TS, PHP, C#/.NET, Java/Kotlin, Rust, Cloud/LLM), стратегия многоязычных биндингов (WASM + C-ABI) и 2-контурный план бенчмарков: `docs/research/2026-11-29-cross-language-competitors-and-bindings.md`.
-- Дорожная карта `ROADMAP.md` с Gate-критериями (Zero-Harm / Broken Rate < 0.5%), единой политикой версионирования, планом проверяемых примеров/тетрадок и волнами многоязычных биндингов (`v0.1.0` → `v1.0.0`).
-- Инфраструктура качества и CI: `tools/release_check.py`, `CONTRIBUTING.md`, `.github/workflows/ci.yml` и интеграционный раннер примеров `tests/test_examples.py`.
-- Ядро `v0.1.0` на чистом Go (`stdlib`, 0 зависимостей):
-  - публичный API и контракты `Options`, `ProfileSafe`/`ProfileBalanced`, `Check`/`Fix`/`FixLayout`/`FixBatch`, `LoadFS`/`LoadMemory`/`LoadTable`, zero-copy `WithWhitelist`/`WithOverrides`, совместимость с кодами и битовой маской классического Speller API (`options.go`, `memfs.go`, `ruspell.go`);
-  - lossless UTF-8 токенизатор (`tokenizer.go`) и защитный контур Zero-Harm (`guard.go`: URL, email, хештеги, числа+единицы, артикулы, римские цифры/ГОСТ, КАПС, белый список, валидные слова);
-  - детектор и корректор раскладки EN↔RU (`layout.go`) с обработкой внутрисловной/граничной пунктуации ЙЦУКЕН (`gj;fkeqcnf`, `[jhjij`, `hf,jnf`, `k.,k.`, `'nj`), двухпроходным контекстом коротких слов и защитой английских слов/брендов;
-  - взвешенная модель ошибок ЙЦУКЕН + русская фонетика + удвоения + перестановки (`error_model.go`);
-  - плоские байтовые арены без GC-указателей + Bloom-фильтр + префиксный SymSpell delete-индекс (`symSpellMaxPrefixBucket = 128` для точного префикса длинных слов вроде `электросамокат`) + 48-битная radix-таблица `compactValidSet` для 3 млн защитных форм в ~11.5 МБ RAM без GC-указателей (`arena.go`, `symspell.go`);
-  - консервативная обратная раскладка `RU→EN` (`руддщ цщкдв → hello world`), локализация контекста раскладки по границам фраз/строк, защита латинских аббревиатур (`BBC`, `KFC`, `DST`) и конечной пунктуации (`Nettrader.`, `hl.`), защита `TitleCase` имён собственных в середине фразы, коротких русских аббревиатур, смешанного регистра (`опереЖУ`) и коллапс 3+ повторов букв (`каааак → как`);
-  - версионированная 3-слойная открытая модель `model/` (`2026.11.1`, `2.06 МБ` на диске): `unigrams.tsv.gz` (65 000 чистых униграмм), `valid_words.fc.gz` (2 957 123 чистых форм OpenCorpora без `Erro`/`Dist`/`Abbr` + современный русский 2018–2026 + единицы СИ/IT и стандартные RU-сокращения в front-coded gzip) и `manifest.json` с SHA-256 и атрибуцией; генераторы `tools/build_model.py` и `tools/update_manifest.py`;
-  - независимый стенд сравнения `benchmarks/` (`eval_ruspell`, `compare_models.py`, `render_charts.py`), результаты `benchmarks/results.json`, `benchmarks/RESULTS.md` и Light/Dark SVG-графики `assets/{benchmark,pipeline}-{light,dark}.svg`;
-  - золотые наборы `tests/golden/{golden_layout,golden_guardrails,golden_typos,golden_zero_harm}.tsv`, тест модели `TestBundledModelGate` и 4 проверяемых Go-примера `examples/01..04`.
+- **Контракты версионирования (`version.go`, `doc.go`):** `Version = "0.1.0"`, `ABIVersion = 1`, `ModelSchemaVersion = 1` и пакетная документация для `pkg.go.dev`.
+- **Ядро Go (`options.go`, `ruspell.go`, `memfs.go`, `tokenizer.go`, `guard.go`, `layout.go`, `error_model.go`, `arena.go`, `symspell.go`):**
+  - публичный API `Check` / `Fix` / `FixLayout` / `FixBatch`, профили `ProfileSafe` и `ProfileBalanced`, `Load` / `LoadFS` / `LoadMemory` / `LoadTable`, zero-copy `WithWhitelist` / `WithOverrides` и битовая маска опций классического Speller API;
+  - lossless UTF-8 токенизатор и защитный контур Zero-Harm (URL, email, хештеги/упоминания, числа+единицы, артикулы, римские цифры/ГОСТ, КАПС, смешанный внутренний регистр `опереЖУ`, `TitleCase`-имена собственные в середине фразы, короткие аббревиатуры);
+  - детектор и корректор раскладки `EN→RU` (с внутрисловной и граничной пунктуацией ЙЦУКЕН `gj;fkeqcnf`, `[jhjij`, `hf,jnf`, `k.,k.`, `'nj` и локализацией контекста в пределах фразы) и консервативный `RU→EN` (`руддщ цщкдв → hello world`, `знерщт → python`) с защитой брендов, латинских аббревиатур (`BBC`, `KFC`, `DST`) и конечной пунктуации (`Nettrader.`, `hl.`);
+  - взвешенная модель ошибок ЙЦУКЕН + русская фонетика (`о/а`, `е/и`, `у/ю`, `о/е` после шипящих, `ь/ъ`, удвоения, перестановки) с длиной-зависимой шкалой `maxCost(qLen)` и безопасным коллапсом 3+ повторов букв (`каааак → как`);
+  - плоские байтовые арены без GC-указателей + Bloom-фильтр + префиксный SymSpell (`symSpellMaxPrefixBucket = 128` для длинных слов вроде `электросамокат`) + 48-битная radix-таблица `compactValidSet` для 3 млн защитных форм в `~11.5 МБ` RAM.
+- **Чистая 3-слойная открытая модель `model/` (`2026.11.1`, `2.06 МБ` на диске):**
+  - `unigrams.tsv.gz` (`65 000` верифицированных униграмм);
+  - `valid_words.fc.gz` (`2 957 123` чистых форм OpenCorpora без `Erro`/`Dist`/`Abbr` + живой русский 2018–2026 + единицы CLDR 49 + стандартные RU-сокращения в front-coded gzip);
+  - `manifest.json` с `schema_version = 1`, `SHA-256`, счётчиками и атрибуцией + генераторы `tools/build_model.py` и `tools/update_manifest.py`.
+- **Независимый стенд бенчмарков и графика (`benchmarks/`, `assets/`):**
+  - `benchmarks/eval_ruspell`, `benchmarks/compare_models.py`, `benchmarks/render_charts.py`, `benchmarks/results.json`, `benchmarks/RESULTS.md` (`RUSpellRU F1 = 44.0%`, `MultidomainGold F1 = 42.2%`, `Broken Rate = 0.21% / 0.43%`, раскладка `0/2 020` поломок, `443k слов/с`, `40.4 МБ` RSS после загрузки);
+  - журнально-акварельная обложка `assets/cover.jpg` и Light/Dark SVG-графики `assets/{benchmark,pipeline}-{light,dark}.svg`.
+- **Тесты, примеры, Colab-тетрадка и GitHub-инфраструктура:**
+  - золотые наборы `tests/golden/{golden_layout,golden_guardrails,golden_typos,golden_zero_harm}.tsv` и тест модели `TestBundledModelGate`;
+  - 4 проверяемых Go-примера `examples/01..04` и Google Colab тетрадка `examples/notebooks/01_ruspell_gate1_zero_harm.ipynb` (проверяются в CI через `tests/test_examples.py`);
+  - `tools/release_check.py --strict`, `CONTRIBUTING.md`, шаблоны `.github/ISSUE_TEMPLATE/` (включая форму для Zero-Harm `false_positive`), `.github/PULL_REQUEST_TEMPLATE.md` и GitHub Actions CI.
+- **Исследования и дорожная карта:** `ROADMAP.md`, `docs/research/2026-11-29-landscape-and-architecture.md` и `docs/research/2026-11-29-cross-language-competitors-and-bindings.md`.
 
-### Исправлено
+### Осознанные компромиссы `v0.1.0`
 
-- Сохранение загруженной модели при вызове `LoadTable` через zero-copy клоны `WithWhitelist` / `WithOverrides` (убраны промежуточные карты, `validSet` и `words` переиспользуются атомарно за O(1) с откатом при ошибке).
-- Строгая проверка `Load(dir)`, пустого `fs.FS`, `schema_version`, SemVer `engine_min_version`, `SHA-256` и счётчиков `manifest.json`.
-- Детерминированное ранжирование и индексация (`freq DESC, word ASC`), расчёт `Confidence` до усечения `MaxCandidates` и воздержание от автоправки при точной ничьей в `ProfileSafe`.
-- Защита известных валидных слов в `ProfileBalanced` (до появления контекстных биграмм в `v0.2.0`), изоляция `FixLayout` от пользовательских `WithOverrides` и разрыв контекста раскладки на границах строк/предложений (`ghbdtn.\nНа рисунке ось z`).
+- **Склейки и контекстные омофоны отложены в `v0.2.0`:** униграммный движок намеренно не меняет уже валидные слова (`не`/`ни`) и ещё не разделяет слитные фразы (`вообщем` → `в общем`, `ктото` → `кто-то`, `купитьтелефон` → `купить телефон`). Из-за этого на `RUSpellRU test` Precision равен `64.7%` (при очень низком `Broken Rate = 0.21%` на чистых словах).
+- **Приватные списки брендов строго вне репозитория:** открытый `ruspell` содержит только базовую защиту международных брендов, фонотактику и `TitleCase`/аббревиатурные правила; отраслевые списки подключаются извне через zero-copy `WithWhitelist` / `WithOverrides`.
+
+[Unreleased]: https://github.com/DimaKorshikov/ruspell/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/DimaKorshikov/ruspell/releases/tag/v0.1.0

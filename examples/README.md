@@ -11,4 +11,9 @@
 | [`03_typo_correction_basics`](03_typo_correction_basics/) | Go | Униграммный SymSpell на байтовых аренах, ЙЦУКЕН и фонетические веса ошибок, структурированный вывод `Check()` (`Pos`, `Row`, `Col`, `Kind`, `Confidence`, `Candidates`) |
 | [`04_load_model`](04_load_model/) | Go | Загрузка версионированной 3-слойной модели `ruspell.Load("model")` (65k униграмм + 3.02M защитных форм, проверка SHA-256 `manifest.json`) и zero-copy доменные оверлеи |
 
-*(По мере развития этапов `v0.2.0` → `v0.3.0` сюда добавятся примеры склеек/разрывов, профилей `safe` vs `balanced`, CLI, Python `ctypes`, связки `ruspell → rulemma` и интерактивные Jupyter-тетрадки `examples/notebooks/` с Google Colab.)*
+## Интерактивные Jupyter-тетрадки (Google Colab)
+
+См. [examples/notebooks/README.md](notebooks/README.md) — все `.ipynb` проверяются в CI на формат `nbformat 4`, пустые `outputs: []`, синтаксис и отсутствие секретов:
+- [01_ruspell_gate1_zero_harm.ipynb](notebooks/01_ruspell_gate1_zero_harm.ipynb) — разбор 3-слойной модели, золотых наборов, бенчмарка `RUSpellRU` / `MultidomainGold` / `Broken Rate` и запуск Go-примера.
+
+*(По мере развития этапов `v0.2.0` → `v0.3.0` сюда добавятся примеры склеек/разрывов, профилей `safe` vs `balanced`, CLI, Python `ctypes` и связки `ruspell → rulemma`.)*

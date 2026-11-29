@@ -74,7 +74,7 @@
 <rect x="24" y="254" width="294" height="52" rx="9" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="1"/>
 <rect x="24" y="264" width="3.5" height="32" rx="2" fill="#C46542"/>
 <text x="38" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#C46542">Модель 2026.11.1 (3 слоя)</text>
-<text x="38" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">2.06 МБ диск · 37.9 МБ RSS · 33.5 МБ Heap</text>
+<text x="38" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">2.06 МБ диск · 40.4 МБ RSS · 33.5 МБ Heap</text>
 <rect x="333" y="254" width="294" height="52" rx="9" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="1"/>
 <rect x="333" y="264" width="3.5" height="32" rx="2" fill="#4F7D63"/>
 <text x="347" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#4F7D63">Zero-Harm контроль (Safe)</text>
@@ -82,5 +82,5 @@
 <rect x="642" y="254" width="294" height="52" rx="9" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="1"/>
 <rect x="642" y="264" width="3.5" height="32" rx="2" fill="#4E7B99"/>
 <text x="656" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#4E7B99">Скорость Go (1 поток)</text>
-<text x="656" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">436 449 слов/с · Multi F1 42.2%</text>
+<text x="656" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">443 066 слов/с · Multi F1 42.2%</text>
 </svg>

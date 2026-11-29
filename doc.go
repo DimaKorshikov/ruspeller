@@ -1,8 +1,9 @@
-// Package ruspell provides a fast, precision-first Russian spellchecker,
-// keyboard-layout fixer (EN↔RU), and word-split/merge corrector built on
-// a compact SymSpell delete-index, quantized n-gram language model (MPHF),
-// ЙЦУКЕН/phonetic error model, and zero-harm guardrails for brands and codes.
+// Package ruspell provides a fast, zero-dependency, Zero-Harm (precision-first)
+// Russian spellchecker and EN↔RU keyboard layout fixer built on GC-pointer-free
+// byte arenas, a 48-bit radix valid-word shield (3M+ canonical Russian forms),
+// prefix-indexed SymSpell, and a weighted ЙЦУКЕН + Russian phonetic error model.
 //
-// Zero external runtime dependencies; designed for native Go, Python ctypes wheels,
-// streaming CLI, and browser WebAssembly (WASM).
+// Zero-Harm guardrails automatically preserve URLs, emails, hashtags, digits with
+// units, SKUs, Roman numerals, global Latin brands, acronyms, mid-sentence proper
+// nouns, and custom domain whitelists layered via zero-copy WithWhitelist/WithOverrides.
 package ruspell

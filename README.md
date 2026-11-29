@@ -1,5 +1,9 @@
 <div align="center">
 
+<a href="https://rulemma.ru/">
+  <img src="assets/cover.jpg" alt="ruspell — быстрый Zero-Harm корректор русских опечаток и раскладки клавиатуры" width="900" />
+</a>
+
 <h1>ruspell</h1>
 
 <p>Быстрый Zero-Harm корректор русских опечаток и неверной раскладки клавиатуры<br />
@@ -7,8 +11,9 @@ Go (stdlib, 0 зависимостей) · 3-слойная открытая м�
 
 <p>
   <a href="https://github.com/DimaKorshikov/ruspell/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DimaKorshikov/ruspell/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
+  <a href="https://pkg.go.dev/github.com/DimaKorshikov/ruspell"><img src="https://img.shields.io/badge/pkg.go.dev-reference-4E7B99?style=flat-square" alt="Go Reference" /></a>
   <a href="https://rulemma.ru/"><img src="https://img.shields.io/badge/ecosystem-rulemma.ru-C46542?style=flat-square" alt="Ecosystem rulemma.ru" /></a>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/status-0.1.0--dev-4E7B99?style=flat-square" alt="Version 0.1.0-dev" /></a>
+  <a href="https://github.com/DimaKorshikov/ruspell/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-4F7D63?style=flat-square" alt="Release v0.1.0" /></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.23%2B-4E7B99?style=flat-square" alt="Go 1.23+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2E3538?style=flat-square" alt="License MIT" /></a>
 </p>
@@ -17,12 +22,12 @@ Go (stdlib, 0 зависимостей) · 3-слойная открытая м�
   <a href="#архитектура-конвейера">Архитектура</a> ·
   <a href="#сравнение-с-конкурентами-и-бенчмарк">Бенчмарк</a> ·
   <a href="#быстрый-старт">Быстрый старт</a> ·
-  <a href="#примеры-использования">Примеры</a> ·
+  <a href="#примеры-и-colab">Примеры и Colab</a> ·
   <a href="ROADMAP.md">Дорожная карта</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<p><sub>37.9 МБ RSS после загрузки · 436 449 слов/с (Go, 1 поток) · Broken Rate 0.21% (RUSpellRU) · 0/2 020 поломок раскладки · 3.02M защитных форм за 2.06 МБ</sub></p>
+<p><sub>40.4 МБ RSS после загрузки · 443 066 слов/с (Go, 1 поток) · Broken Rate 0.21% (RUSpellRU) · 0/2 020 поломок раскладки · 3.02M защитных форм за 2.06 МБ</sub></p>
 
 </div>
 
@@ -34,14 +39,14 @@ Go (stdlib, 0 зависимостей) · 3-слойная открытая м�
 
 `ruspell` закрывает свободную нишу между ними: локальный precision-first движок на чистом Go с нулём внешних зависимостей, где главная метрика — Zero-Harm («не навреди»). В поисковом трафике, каталогах и аналитике одна ложная замена правильного слова (`купить макита` → `купить макета`, `15000 руб` → `15000 рыб`) обходится дороже, чем пропуск редкой опечатки.
 
-| Задача | Типичная ошибка без Zero-Harm | ruspell 0.1.0-dev |
+| Задача | Типичная ошибка без Zero-Harm | ruspell 0.1.0 |
 |---|---|---|
 | Раскладка EN→RU и знаки | не чинится или ломает пунктуацию | `gj;fkeqcnf` → пожалуйста, `ghbdtn vbh` → привет мир |
 | Обратная раскладка RU→EN | не поддерживается | `руддщ цщкдв` → hello world, `знерщт` → python |
 | Бренды, аббревиатуры, единицы | `KFC` → ЛАС, `руб` → рыб, `Nettrader.` → туеекфвукю | не трогает бренды, `BBC`/`KFC`, `RTX-4070`, `256гб`, `руб` |
 | Живой русский 2018–2026 | искажает промпты, вайб, кэшбэк, видосы | защищены в 3-слойной модели вместе с 3.02M форм RU |
 | Опечатки и повторы | пропускает длинные слова или удваивает ложные правки | `телеыон` → телефон, `аккамулятор` → аккумулятор, `каааак` → как |
-| Ресурсы (1 поток Go) | 120–510 МБ RSS, 37–780 слов/с в Python | 37.9 МБ RSS (пик 73.2 МБ), 436k слов/с, старт 700 мс |
+| Ресурсы (1 поток Go) | 120–510 МБ RSS, 37–780 слов/с в Python | 40.4 МБ RSS (пик 72.9 МБ), 443k слов/с |
 
 ---
 
@@ -81,21 +86,21 @@ Go (stdlib, 0 зависимостей) · 3-слойная открытая м�
 
 | Движок | RUSpellRU F1 | Multi F1 | Broken Rate* | Пик RSS | Скорость (слов/с) |
 |---|---:|---:|---:|---:|---:|
-| **ruspell 0.1.0-dev (Safe, Go)** | 44.0% | 42.2% | 0.21% / 0.43% | 73.2 МБ† | 436 449 |
-| ruspell 0.1.0-dev (Balanced, Go) | 43.2% | 39.5% | 0.31% / 0.69% | 72.0 МБ† | 384 384 |
+| **ruspell 0.1.0 (Safe, Go)** | 44.0% | 42.2% | 0.21% / 0.43% | 72.9 МБ† | 443 066 |
+| ruspell 0.1.0 (Balanced, Go) | 43.2% | 39.5% | 0.31% / 0.69% | 72.8 МБ† | 404 054 |
 | Hunspell (spylls + LibreOffice ru_RU) | 29.5% | 26.3% | 2.15% / 3.92% | 137.8 МБ | 143 |
 | symspellpy 6.10 (ru_50k) | 24.2% | 11.8% | 8.45% / 9.46% | 120.7 МБ | 65 113 |
-| symspellpy 6.10 (униграммы ruspell) | 23.2% | 13.2% | 7.99% / 8.52% | 133.1 МБ | 77 317 |
+| symspellpy 6.10 (униграммы ruspell) | 23.2% | 13.2% | 7.99% / 8.52% | 133.1 МБ | 79 348 |
 | autocorrect 2.6.1 (ru) | 19.1% | 27.8% | 1.47% / 1.99% | 510.7 МБ | 780 |
 | pyspellchecker 0.9.1 (ru) | 12.9% | — | 14.97% / — | 23.7 МБ | 37 |
 | No-Op (оставить ввод) | 0.0% | 0.0% | 0.00% / 0.00% | 20.4 МБ | — |
 
-<sub>*Broken Rate указан парой «RUSpellRU / MultidomainGold» — это доля изначально правильных слов, которые движок испортил.<br />†Установившийся RSS ruspell после загрузки модели — 37.9 МБ (живой HeapAlloc 33.5 МБ, 6 425 объектов). Пик 73.2 МБ возникает один раз во время построения SymSpell-индекса.<br />JamSpell (C++/SWIG) не собирается на Python 3.12 (`SWIG AssertionError`); его опубликованный ориентир из статьи SAGE — RUSpellRU F1 36.9%, MultidomainGold F1 28.0%.</sub>
+<sub>*Broken Rate указан парой «RUSpellRU / MultidomainGold» — это доля изначально правильных слов, которые движок испортил.<br />†Установившийся RSS ruspell после загрузки модели — 40.4 МБ (живой HeapAlloc 33.5 МБ, 6 423 объекта). Пик 72.9 МБ возникает один раз во время построения SymSpell-индекса.<br />JamSpell (C++/SWIG) не собирается на Python 3.12 (`SWIG AssertionError`); его опубликованный ориентир из статьи SAGE — RUSpellRU F1 36.9%, MultidomainGold F1 28.0%.</sub>
 
 **Контроль раскладки и статистический Zero-Harm (`FixLayout`):**
 - золотой набор `EN→RU`: 22/22 (100.0%), консервативный `RU→EN`: 4/4 (100.0%);
 - независимая чистая выборка из 2 020 предложений и смешанных запросов с брендами (43 482 слов): испорчено 0 строк (0.000%), односторонняя 95%-я верхняя граница Clopper-Pearson составляет 0.148% (строже порога 0.2%);
-- скорость `FixLayout` в одном потоке Go: 924 362 слов/с.
+- скорость `FixLayout` в одном потоке Go: 946 619 слов/с.
 
 Полные матрицы с Precision/Recall, срезом `RuSpellGold` (42.7% F1 у `ruspell Safe`), сырыми числителями `TP / Wrong fix / FN / Broken` и внешними ориентирами (`Яндекс.Спеллер`, `SAGE FredT5`, `GPT-4`) лежат в [benchmarks/RESULTS.md](benchmarks/RESULTS.md) и [benchmarks/results.json](benchmarks/results.json).
 
@@ -103,7 +108,7 @@ Go (stdlib, 0 зависимостей) · 3-слойная открытая м�
 
 1. **Протокол оценки.** В Контуре 1 используется единый пословный оценщик без штрафа за пунктуацию, регистр и `ё→е`. Это честно уравнивает всех локальных участников, но его числа нельзя напрямую смешивать с опубликованными таблицами `ERRANT Spell` из статьи EACL 2024 для нейросетей (`SAGE FredT5`, `GPT-4`).
 2. **Пересечение `RuSpellGold` и `MultidomainGold`.** Все 1 711 пар `RuSpellGold` (100.0%) входят в `MultidomainGold` (4 107 пар), поэтому в отчёте `RuSpellGold` вынесен отдельно как исторический 5-доменный срез и никогда не усредняется с `MultidomainGold`.
-3. **Униграммный этап `v0.1` и склейки.** В текущей версии `0.1.0-dev` движок ещё не разделяет слитные фразы (`вообщем` → `в общем`, `ктото` → `кто-то`, `незнаю` → `не знаю`) и не меняет уже валидные слова по контексту (`не`/`ни`). Именно на таких склейках `RUSpellRU` Precision в `Safe` равен 64.7% (при `Broken Rate` 0.21% на чистых словах). Биграммный контекст и сегментация склеек/разрывов запланированы в `v0.2.0`.
+3. **Униграммный этап `v0.1` и склейки.** В версии `0.1.0` движок ещё не разделяет слитные фразы (`вообщем` → `в общем`, `ктото` → `кто-то`, `незнаю` → `не знаю`) и не меняет уже валидные слова по контексту (`не`/`ни`). Именно на таких склейках `RUSpellRU` Precision в `Safe` равен 64.7% (при `Broken Rate` 0.21% на чистых словах). Биграммный контекст и сегментация склеек/разрывов запланированы в `v0.2.0`.
 4. **Калибровка без утечки в тест.** Все веса ошибок и пороги `maxCost(qLen)` подбирались строго на `RUSpellRU train` (2 000 пар); `RUSpellRU test` и `MultidomainGold test` использовались только для слепой оценки.
 5. **Скорость медленных pure-Python конкурентов.** Для `spylls`, `pyspellchecker` и `autocorrect` холодный старт, RSS и скорость (`слов/с`) измерены строго в одном потоке на срезе из 250 предложений, а для расчёта полного качества на 6 115 предложениях без таймаутов пословная таблица детерминированно считалась параллельно (`pyspellchecker` ограничен `RUSpellRU` из-за 37 слов/с).
 
@@ -122,7 +127,7 @@ Go (stdlib, 0 зависимостей) · 3-слойная открытая м�
 Модуль `github.com/DimaKorshikov/ruspell` не имеет внешних runtime-зависимостей (Go 1.23+ `stdlib`).
 
 ```bash
-go get github.com/DimaKorshikov/ruspell
+go get github.com/DimaKorshikov/ruspell@v0.1.0
 ```
 
 ```go
@@ -167,9 +172,9 @@ func main() {
 
 Если нужна только починка раскладки `EN↔RU` и защитные правила без словаря опечаток, достаточно `ruspell.New().FixLayout(text)` — движок работает сразу без загрузки файлов с диска.
 
-<a id="примеры-использования"></a>
+<a id="примеры-и-colab"></a>
 
-### Примеры использования
+### Примеры использования и Google Colab
 
 Все локальные примеры запускаются без сети и проверяются в CI командой `make test-examples` (подробнее в [examples/README.md](examples/README.md)):
 
@@ -177,6 +182,26 @@ func main() {
 - [examples/02_zero_harm_guardrails](examples/02_zero_harm_guardrails/) — контур Zero-Harm (URL, артикулы, единицы, римские цифры, повторы, `WithWhitelist`/`WithOverrides`).
 - [examples/03_typo_correction_basics](examples/03_typo_correction_basics/) — SymSpell на байтовых аренах, ЙЦУКЕН/фонетические веса и JSON-вывод `Check()`.
 - [examples/04_load_model](examples/04_load_model/) — загрузка 3-слойной модели `ruspell.Load("model")` с проверкой SHA-256 и доменным оверлеем.
+- **Интерактивная тетрадка Colab:** [01_ruspell_gate1_zero_harm.ipynb](examples/notebooks/01_ruspell_gate1_zero_harm.ipynb) ([открыть в Google Colab](https://colab.research.google.com/github/DimaKorshikov/ruspell/blob/main/examples/notebooks/01_ruspell_gate1_zero_harm.ipynb)) — разбор 3-слойной модели, золотых наборов и сводного бенчмарка.
+
+<details>
+<summary>Проверка репозитория и воспроизведение замеров локально</summary>
+
+<br />
+
+```bash
+git clone https://github.com/DimaKorshikov/ruspell.git
+cd ruspell
+
+# Полный набор проверок (версии, SHA-256 манифеста, go vet, go test -race, примеры и тетрадки)
+make release-check-strict
+make test
+
+# Перегенерация Light/Dark SVG-графиков из benchmarks/results.json
+make charts
+```
+
+</details>
 
 ---
 
@@ -184,7 +209,7 @@ func main() {
 
 `ruspell` придерживается принципа «не делать монстра» внутри экосистемы [rulemma](https://github.com/DimaKorshikov/rulemma):
 - **Внутри `ruspell`:** защита Zero-Harm, раскладка EN↔RU, опечатки (SymSpell + ЙЦУКЕН/фонетика + биграммы в `v0.2`), склейки/разрывы (`v0.2`), единый C-ABI (`v0.3`), Python/TS/PHP/.NET/JVM обёртки и WASM.
-- **Вне `ruspell`:** морфология и склонение ([rulemma](https://github.com/DimaKorshikov/rulemma)), индексный фонетический матчинг справочников брендов (`rufuzzy`), нейросетевые трансформеры и стилистическая редактура.
+- **Вне `ruspell`:** морфология и склонение ([rulemma](https://github.com/DimaKorshikov/rulemma)), индексный фонетический матчинг справочников брендов ([rufuzzy](https://github.com/DimaKorshikov/rufuzzy)), нейросетевые трансформеры и стилистическая редактура.
 
 Документация и исследования:
 - [ROADMAP.md](ROADMAP.md) — этапы `v0.1.0` → `v1.0.0`, версионирование, волны биндингов и Gate-критерии.
