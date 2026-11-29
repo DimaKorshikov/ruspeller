@@ -1,0 +1,26 @@
+# Build outputs & binaries
+bin/
+*.so
+*.dylib
+*.dll
+*.h
+*.wasm
+build/
+dist/
+*.egg-info/
+
+# Python & benchmark venvs
+__pycache__/
+*.py[cod]
+.venv/
+.venv-bench/
+.pytest_cache/
+
+# Raw corpora, downloaded eval sets & temporary training caches
+raw_corpora/
+benchmarks/data/
+benchmarks/cache/
+
+# OS & editor files
+.DS_Store
+*.swp
