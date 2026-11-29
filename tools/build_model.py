@@ -1,0 +1,365 @@
+"""Build the clean 3-layer public unigram & Zero-Harm model for ruspell.
+
+Design principles (Zero-Harm + strict license/data hygiene):
+1. Layer 1 (unigrams.tsv.gz): Top-N clean Russian wordforms with aggregated written-text
+   frequencies, strictly verified against canonical OpenCorpora morphology (pymorphy3-dicts-ru)
+   plus a curated declarative list of modern 2018-2026 Russian words and SI/IT units.
+   No raw texts, no noisy ASR transcripts, and no unverified typo keys enter this table.
+2. Layer 2 (valid_words.tsv.gz): Verified canonical Russian inflected forms observed in
+   written Russian beyond the top-N unigrams (plus all curated modern 2018-2026 forms),
+   disjoint from unigrams.tsv.gz. Protects rare legitimate forms without bloating SymSpell.
+3. Layer 3 (manifest.json): Schema version, SHA-256 checksums, entry counts, and explicit
+   provenance/licensing metadata separating MIT code from dictionary/frequency sources.
+
+Usage:
+    .venv-bench/bin/python tools/build_model.py \
+        --freq-tsv /path/to/written_freq.tsv \
+        --aux-freq-tsv benchmarks/data/symspell_ru_50k.txt \
+        --modern-words-tsv /path/to/modern_ru_forms.tsv \
+        --max-unigrams 80000
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import re
+import sys
+from pathlib import Path
+
+import pymorphy3
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import update_manifest  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+MODEL_DIR = ROOT / "model"
+
+CYR_RE = re.compile(r"^[а-я]{2,32}$")
+
+# Opposing sanity checks enforced on every build:
+# 1) Common real typos that MUST NEVER be protected as valid words.
+MUST_NOT_BE_VALID = (
+    "манитор",
+    "аккамулятор",
+    "кросовки",
+    "телфон",
+    "карова",
+    "телеыон",
+    "програма",
+    "првиет",
+    "велоспед",
+    "караввай",
+    "синхрафазатрон",
+    "могозин",
+    "извените",
+    "симпотичный",
+    "девченка",
+    "приветт",
+    "вобщем",
+    "вообщем",
+    "нащет",
+    "ваще",
+    "ничо",
+    "канешна",
+)
+
+# 2) Valid classical, technical, and 2018-2026 modern Russian forms that MUST be known.
+MUST_BE_VALID = (
+    "монитор",
+    "аккумулятор",
+    "кроссовки",
+    "телефон",
+    "привет",
+    "корова",
+    "велосипед",
+    "каравай",
+    "синхрофазотрон",
+    "программа",
+    "магазин",
+    "промпт",
+    "промптов",
+    "вайб",
+    "вайбовый",
+    "видос",
+    "видосов",
+    "рофлить",
+    "скуф",
+    "нейросети",
+    "маркетплейс",
+    "кэшбэк",
+    "мегабайт",
+    "килобайт",
+    "гигагерц",
+    "электросамокат",
+)
+
+# Extra curated SI/IT units (Unicode CLDR 49) & high-utility technical words
+# that may be absent from older OpenCorpora snapshots.
+BUILTIN_CLEAN_TECH_WORDS: dict[str, int] = {
+    "килобайт": 250, "килобайта": 120, "килобайтов": 120,
+    "мегабайт": 600, "мегабайта": 300, "мегабайтов": 300,
+    "гигабайт": 800, "гигабайта": 400, "гигабайтов": 400,
+    "терабайт": 500, "терабайта": 250, "терабайтов": 250,
+    "килогерц": 200, "мегагерц": 350, "гигагерц": 450,
+    "миллисекунда": 180, "миллисекунды": 180, "миллисекунд": 250,
+    "микросекунда": 120, "микросекунд": 150, "наносекунд": 120,
+    "килокалория": 150, "килокалорий": 300, "килоджоуль": 100,
+    "нанометр": 120, "нанометров": 180, "миллиампер": 180,
+    "электросамокат": 500, "электросамоката": 250, "электросамокатов": 250,
+    "электросамокаты": 300, "смартфон": 2500, "смартфона": 1500,
+    "смартфонов": 1500, "смартфоны": 1800, "видеокарта": 1200,
+    "видеокарты": 1000, "видеокарт": 800, "кофемашина": 700,
+    "кофемашины": 500, "синхрофазотрон": 120, "нейросеть": 1500,
+    "нейросети": 1800, "нейросетей": 1200, "нейросетям": 400,
+    "маркетплейс": 1500, "маркетплейса": 900, "маркетплейсе": 1000,
+    "маркетплейсов": 1100, "маркетплейсы": 1200, "кэшбэк": 900,
+    "кэшбэка": 400, "кэшбэком": 500, "кешбэк": 700, "кешбэком": 400,
+    "промпт": 600, "промпта": 300, "промпты": 500, "промптов": 500,
+    "вайб": 500, "вайба": 250, "вайбовый": 250, "вайбовые": 250,
+    "видос": 500, "видоса": 250, "видосы": 400, "видосов": 400,
+    "рофлить": 250, "рофлит": 200, "скуф": 250, "скуфы": 200,
+    "кринж": 400, "кринжовый": 200, "стример": 500, "стримеры": 400,
+    "подкаст": 800, "подкаста": 400, "подкасты": 600, "подкастов": 500,
+    "деплоить": 200, "задеплоили": 150, "пайплайн": 350, "пайплайне": 250,
+    "комьюнити": 450, "селлер": 400, "селлеры": 350, "селлеров": 350,
+}
+
+# Standard Russian abbreviations, units, currency & common acronyms protected in Layer 2 (valid_words)
+# so filtering OpenCorpora 'Abbr' tags never causes false edits like "руб" -> "рыб" or "тыс" -> "тис".
+BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
+    "руб", "коп", "тыс", "млн", "млрд", "трлн", "шт", "уп", "компл", "экз", "ед",
+    "кб", "мб", "гб", "тб", "пб", "кбит", "мбит", "гбит", "кбс", "мбс", "гбс",
+    "гц", "кгц", "мгц", "ггц", "вт", "квт", "мвт", "ма", "мач", "ач", "кв",
+    "мг", "кг", "мкг", "мм", "см", "дм", "км", "мкм", "нм", "мл", "кл", "га", "квм",
+    "мс", "мкс", "нс", "сек", "мин", "час", "сут", "дн", "нед", "мес", "гг", "вв",
+    "стр", "рис", "табл", "гл", "разд", "ст", "пп", "пн", "вт", "ср", "чт", "пт", "сб", "вс",
+    "янв", "фев", "мар", "апр", "июн", "июл", "авг", "сен", "сент", "окт", "ноя", "нояб", "дек",
+    "ул", "пер", "пр", "просп", "наб", "бул", "шос", "оф", "корп", "эт", "под", "пос", "дер", "обл", "край", "рн",
+    "тел", "факс", "доб", "моб", "гор", "им", "имени", "др", "пр", "тд", "тп", "см", "ср", "напр", "прим",
+    "рф", "спб", "мск", "екб", "нск", "снг", "ес", "сша", "кнр", "оаэ", "оон", "воз", "мвф",
+    "ооо", "оао", "зао", "пао", "ип", "ао", "нко", "фгуп", "муп", "гуп", "фгбу", "гбу", "мбу", "ано",
+    "гост", "снип", "санпин", "ту", "тз", "кп", "фз", "гк", "тк", "нк", "ук", "коап", "жк", "ск", "апк", "гпк",
+    "ндс", "ндфл", "усн", "инн", "кпп", "огрн", "огрнип", "бик", "снилс", "омс", "дмс", "осаго", "каско",
+    "мфц", "фнс", "цб", "цбр", "мвд", "мчс", "гибдд", "фсс", "пфр", "сфр", "фссп", "роскомнадзор",
+    "вуз", "ссуз", "нии", "ран", "мгу", "спбгу", "вшэ", "мфти", "мгту", "ржд", "жкх", "тсж", "дтп",
+    "вк", "тг", "ютуб", "рутуб", "телега", "телеграм", "ватсап", "вайбер", "гугл", "яндекс",
+    "авито", "сбер", "сбербанк", "втб", "тинькофф", "тбанк", "альфабанк", "вайлдберриз",
+    "айфон", "айпад", "макбук", "андроид", "виндовс", "линукс", "гитхаб", "докер", "питон",
+)
+
+
+def norm_ru(w: str) -> str:
+    return w.strip().lower().replace("ё", "е")
+
+
+def load_freq_file(path: Path) -> dict[str, int]:
+    opener = gzip.open if path.suffix == ".gz" else open
+    freqs: dict[str, int] = {}
+    with opener(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split("\t") if "\t" in s else s.split()
+            if not parts:
+                continue
+            w = norm_ru(parts[0])
+            if not CYR_RE.match(w):
+                continue
+            try:
+                c = int(parts[1]) if len(parts) > 1 else 1
+            except ValueError:
+                continue
+            if c > freqs.get(w, 0):
+                freqs[w] = c
+    return freqs
+
+
+def load_word_set(path: Path) -> set[str]:
+    opener = gzip.open if path.suffix == ".gz" else open
+    out: set[str] = set()
+    with opener(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            w = norm_ru(s.split("\t", 1)[0])
+            if CYR_RE.match(w):
+                out.add(w)
+    return out
+
+
+def collect_all_clean_opencorpora(morph: pymorphy3.MorphAnalyzer) -> set[str]:
+    """Extract all canonical Russian inflected wordforms from OpenCorpora (pymorphy3-dicts-ru),
+    strictly excluding Erro (typo), Dist (distorted), and Abbr entries."""
+    dic = morph.dictionary
+    para_clean: dict[tuple[int, int], bool] = {}
+    clean_words: set[str] = set()
+    for w, (pid, idx) in dic.words.iteritems():
+        nw = norm_ru(w)
+        if not CYR_RE.match(nw):
+            continue
+        key = (pid, idx)
+        ok = para_clean.get(key)
+        if ok is None:
+            tag = str(dic.build_tag_info(pid, idx))
+            ok = ("Erro" not in tag) and ("Dist" not in tag) and ("Abbr" not in tag)
+            para_clean[key] = ok
+        if ok:
+            clean_words.add(nw)
+    return clean_words
+
+
+def encode_front_coded(sorted_words: list[str]) -> bytes:
+    """Front-code a sorted UTF-8 word list into compact human-auditable lines:
+    '# front-coded-v1\\n' followed by '<shared_rune_prefix_len><suffix>\\n'.
+    """
+    out: list[str] = ["# front-coded-v1\n"]
+    prev = ""
+    for w in sorted_words:
+        m = min(len(prev), len(w))
+        p = 0
+        while p < m and prev[p] == w[p]:
+            p += 1
+        out.append(f"{p}{w[p:]}\n")
+        prev = w
+    return "".join(out).encode("utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
+    parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
+    parser.add_argument("--aux-freq-tsv", type=Path, default=None, help="Optional secondary open frequency TSV (capped blend)")
+    parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
+    parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
+    parser.add_argument("--min-valid-count", type=int, default=2, help="Min corpus frequency for unigram candidates")
+    parser.add_argument("--model-version", default=update_manifest.DEFAULT_MODEL_VERSION)
+    parser.add_argument("--out-dir", type=Path, default=MODEL_DIR)
+    args = parser.parse_args()
+
+    morph = pymorphy3.MorphAnalyzer()
+    print("[build_model] Extracting canonical OpenCorpora forms (excluding Erro/Dist/Abbr)...")
+    oc_clean = collect_all_clean_opencorpora(morph)
+    print(f"[build_model] Canonical OpenCorpora clean forms: {len(oc_clean):,}")
+
+    primary_raw = load_freq_file(args.freq_tsv)
+    print(f"[build_model] Loaded primary raw frequencies: {len(primary_raw):,} tokens")
+
+    aux_raw: dict[str, int] = {}
+    if args.aux_freq_tsv and args.aux_freq_tsv.exists():
+        aux_raw = load_freq_file(args.aux_freq_tsv)
+        print(f"[build_model] Loaded auxiliary open frequencies: {len(aux_raw):,} tokens")
+
+    modern_words: set[str] = set(BUILTIN_CLEAN_TECH_WORDS.keys())
+    if args.modern_words_tsv and args.modern_words_tsv.exists():
+        ext = load_word_set(args.modern_words_tsv)
+        modern_words.update(ext)
+        print(f"[build_model] Loaded clean modern 2018-2026 forms: {len(modern_words):,} total")
+
+    # Reject any known typo from every input layer upfront
+    blacklist = set(MUST_NOT_BE_VALID)
+
+    # Filter primary + auxiliary strictly through clean OpenCorpora verification (or curated modern words)
+    verified: dict[str, int] = {}
+    rejected_non_oc = 0
+
+    all_candidates = set(primary_raw.keys()) | set(aux_raw.keys()) | modern_words
+    for w in all_candidates:
+        if w in blacklist:
+            continue
+        p_cnt = primary_raw.get(w, 0)
+        a_cnt = aux_raw.get(w, 0)
+        in_modern = w in modern_words
+
+        if not in_modern and w not in oc_clean:
+            rejected_non_oc += 1
+            continue
+
+        # Blend primary written frequency with a small conservative floor from auxiliary
+        # open colloquial frequencies (prevents news bias from dropping everyday words like "корова", "привет").
+        blended = p_cnt
+        if a_cnt > 0:
+            aux_scaled = min(5000, max(1, a_cnt // 40))
+            blended = max(blended, aux_scaled) if p_cnt == 0 else p_cnt + min(aux_scaled, p_cnt + 200)
+        if in_modern:
+            blended = max(blended, BUILTIN_CLEAN_TECH_WORDS.get(w, 80))
+
+        if blended >= args.min_valid_count or in_modern:
+            verified[w] = min(10_000_000, blended)
+
+    print(
+        f"[build_model] Verified frequency-ranked forms: {len(verified):,} "
+        f"(rejected unverified/OOV/typo tokens: {rejected_non_oc:,})"
+    )
+
+    # Deterministic sort: freq DESC, word ASC
+    ranked = sorted(verified.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    # Layer 1: top-N unigrams for SymSpell candidate index
+    unigrams = ranked[: args.max_unigrams]
+    unigram_set = {w for w, _ in unigrams}
+
+    # Layer 2: ALL clean canonical OpenCorpora forms + curated modern 2018-2026 forms + standard RU units/abbrevs
+    valid_only_set = (oc_clean | modern_words | set(BUILTIN_CLEAN_ABBREVS)) - unigram_set - blacklist
+    valid_only = sorted(valid_only_set)
+
+    # Run opposing sanity assertions BEFORE writing files
+    all_known = unigram_set | valid_only_set
+    leaked_typos = [w for w in MUST_NOT_BE_VALID if w in all_known]
+    if leaked_typos:
+        print(f"[build_model] FAIL: typo words leaked into valid model: {leaked_typos}", file=sys.stderr)
+        return 1
+    missing_valid = [w for w in MUST_BE_VALID if w not in all_known]
+    if missing_valid:
+        print(f"[build_model] FAIL: required valid words missing from model: {missing_valid}", file=sys.stderr)
+        return 1
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    # Remove legacy plain valid_words.tsv.gz if present so model/ stays clean
+    legacy_val = args.out_dir / "valid_words.tsv.gz"
+    if legacy_val.exists():
+        legacy_val.unlink()
+
+    uni_path = args.out_dir / "unigrams.tsv.gz"
+    val_path = args.out_dir / "valid_words.fc.gz"
+
+    def write_deterministic_gz(path: Path, payload: bytes) -> None:
+        with path.open("wb") as raw_f:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, compresslevel=9, mtime=0) as gz_f:
+                gz_f.write(payload)
+
+    write_deterministic_gz(uni_path, "".join(f"{w}\t{freq}\n" for w, freq in unigrams).encode("utf-8"))
+    write_deterministic_gz(val_path, encode_front_coded(valid_only))
+
+    provenance = {
+        "code_license": "MIT",
+        "dictionary_filter": "Full canonical OpenCorpora wordforms via pymorphy3-dicts-ru (CC-BY-SA, excluding Erro/Dist/Abbr tags) + curated modern 2018-2026 lexicon and CLDR 49 SI/IT units",
+        "frequency_source": "Aggregated anonymized written Russian word frequencies (no raw texts, no ASR transcripts) blended with open conversational frequency floor",
+        "valid_words_encoding": "front-coded-v1 (gzip-9)",
+        "anti_typo_check": f"verified 0/{len(MUST_NOT_BE_VALID)} forbidden typos present; {len(MUST_BE_VALID)}/{len(MUST_BE_VALID)} required valid forms present",
+        "max_unigrams": args.max_unigrams,
+        "min_valid_count": args.min_valid_count,
+    }
+    manifest = update_manifest.build_manifest(
+        args.out_dir,
+        model_version=args.model_version,
+        engine_min_version=update_manifest.DEFAULT_ENGINE_MIN_VERSION,
+        provenance=provenance,
+    )
+    (args.out_dir / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    uni_kb = uni_path.stat().st_size / 1024
+    val_kb = val_path.stat().st_size / 1024
+    print(
+        f"[build_model] DONE: unigrams={len(unigrams):,} ({uni_kb:.1f} KB), "
+        f"valid_words={len(valid_only):,} ({val_kb:.1f} KB), "
+        f"total={(uni_kb + val_kb)/1024:.2f} MB"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

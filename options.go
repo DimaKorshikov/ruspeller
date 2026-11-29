@@ -5,11 +5,13 @@ type Profile uint8
 
 const (
 	// ProfileSafe prioritizes Zero-Harm (minimum false positives).
-	// Known valid dictionary words and whitelisted tokens are never altered.
+	// Known valid dictionary words, whitelisted tokens, and exact candidate ties
+	// are never auto-altered.
 	ProfileSafe Profile = iota
 
-	// ProfileBalanced allows slightly broader typo recovery while still
-	// protecting brands, technical tokens, and high-confidence valid words.
+	// ProfileBalanced allows slightly broader typo recovery on unknown words while
+	// still protecting known valid dictionary words (in unigram v0.1), brands, and
+	// technical tokens.
 	ProfileBalanced
 )
 
@@ -49,28 +51,34 @@ const (
 
 // Bitmask constants compatible with classic Speller API flags.
 const (
-	OptIgnoreUppercase     = 1
-	OptIgnoreDigits        = 2
-	OptIgnoreURLs          = 4
-	OptFindRepeatWords     = 8
-	OptIgnoreLatin         = 16
-	OptByWords             = 256
+	OptIgnoreUppercase      = 1
+	OptIgnoreDigits         = 2
+	OptIgnoreURLs           = 4
+	OptFindRepeatWords      = 8
+	OptIgnoreLatin          = 16
+	OptByWords              = 256
 	OptIgnoreCapitalization = 512
-	OptIgnoreRomanNumerals = 2048
+	OptIgnoreRomanNumerals  = 2048
 )
 
 // Options configures correction behavior.
-// The zero value Options{} is the Zero-Harm default: layout fixing and typo
-// correction are active, while URLs, emails, alphanumeric codes/digits, and
-// Roman numerals are protected automatically.
+// The zero value Options{} is the Zero-Harm default: layout fixing (EN->RU and
+// conservative RU->EN) and typo correction are active, while URLs, emails,
+// alphanumeric codes/digits, and Roman numerals are protected automatically.
 type Options struct {
 	Profile Profile
 
 	// DisableLayout turns off EN↔RU keyboard layout detection and repair.
 	DisableLayout bool
 
+	// DisableRUToENLayout turns off automatic RU->EN layout repair while keeping EN->RU active.
+	DisableRUToENLayout bool
+
 	// DisableTypos turns off SymSpell typo correction.
 	DisableTypos bool
+
+	// DisableOverrides skips user WithOverrides replacements (used internally by FixLayout).
+	DisableOverrides bool
 
 	// CheckDigits disables the default Zero-Harm protection for tokens containing digits.
 	CheckDigits bool
@@ -84,7 +92,7 @@ type Options struct {
 	// IgnoreUppercase skips words written entirely in UPPERCASE (e.g. acronyms).
 	IgnoreUppercase bool
 
-	// IgnoreLatin skips pure-Latin words (neither layout conversion nor spelling edits).
+	// IgnoreLatin skips pure-Latin words (neither EN->RU layout conversion nor spelling edits).
 	IgnoreLatin bool
 
 	// IgnoreCapitalization disables capitalization-only warnings.
@@ -93,7 +101,7 @@ type Options struct {
 	// FindRepeatWords highlights consecutive duplicate words (e.g. "на на Кипр").
 	FindRepeatWords bool
 
-	// ByWords disables multi-token sentence context (useful for standalone keyword lists).
+	// ByWords disables multi-token clause context (useful for standalone keyword lists).
 	ByWords bool
 
 	// MaxCandidates caps the number of returned suggestions per correction (0 -> default 5).

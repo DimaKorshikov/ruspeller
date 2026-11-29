@@ -78,8 +78,9 @@ func (e *Engine) isProtected(tok token, opts Options) protectReason {
 		}
 	}
 
-	// Known valid dictionary word (ProfileSafe never alters known valid words)
-	if e != nil && opts.Profile == ProfileSafe && e.isValidWord(norm) {
+	// Known valid dictionary word: protected in both ProfileSafe and ProfileBalanced
+	// (unigram-only v0.1 never replaces an already-valid dictionary word without context).
+	if e != nil && e.isValidWord(norm) {
 		return protectValidWord
 	}
 
@@ -122,6 +123,45 @@ func isAllUpperLetters(s string) bool {
 		}
 	}
 	return letters >= 2
+}
+
+// isTitleCaseWord returns true when s starts with an uppercase letter and all remaining letters are lowercase.
+func isTitleCaseWord(s string) bool {
+	seen := 0
+	for _, r := range s {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		if seen == 0 {
+			if !unicode.IsUpper(r) {
+				return false
+			}
+		} else if unicode.IsUpper(r) {
+			return false
+		}
+		seen++
+	}
+	return seen >= 2
+}
+
+// hasMixedInternalCase returns true when a word contains both lowercase letters and an
+// uppercase letter after the first letter (e.g. "опереЖУ", "МакБук", "iPhone").
+func hasMixedInternalCase(s string) bool {
+	hasLower := false
+	hasLaterUpper := false
+	seen := 0
+	for _, r := range s {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		if unicode.IsLower(r) {
+			hasLower = true
+		} else if unicode.IsUpper(r) && seen > 0 {
+			hasLaterUpper = true
+		}
+		seen++
+	}
+	return hasLower && hasLaterUpper
 }
 
 // isRomanNumeralToken detects valid uppercase Roman numerals I..MMMCMXCIX

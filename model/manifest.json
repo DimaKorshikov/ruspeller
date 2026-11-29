@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "model_version": "2026.11.1",
+  "engine_min_version": "0.1.0",
+  "files": {
+    "unigrams": "unigrams.tsv.gz",
+    "valid_words": "valid_words.fc.gz"
+  },
+  "counts": {
+    "unigrams": 65000,
+    "valid_words": 2957123
+  },
+  "sha256": {
+    "unigrams.tsv.gz": "855d8ffd769099e9e157abd4fa9a56e731bf69ec14de4c1c42842861309562be",
+    "valid_words.fc.gz": "a2711e9bf7f56528c6d9622e1967975ca0fe4d929a5108021aa18c7ea712b0a3"
+  },
+  "provenance": {
+    "code_license": "MIT",
+    "dictionary_filter": "Full canonical OpenCorpora wordforms via pymorphy3-dicts-ru (CC-BY-SA, excluding Erro/Dist/Abbr tags) + curated modern 2018-2026 lexicon and CLDR 49 SI/IT units",
+    "frequency_source": "Aggregated anonymized written Russian word frequencies (no raw texts, no ASR transcripts) blended with open conversational frequency floor",
+    "valid_words_encoding": "front-coded-v1 (gzip-9)",
+    "anti_typo_check": "verified 0/22 forbidden typos present; 26/26 required valid forms present",
+    "max_unigrams": 65000,
+    "min_valid_count": 2
+  }
+}

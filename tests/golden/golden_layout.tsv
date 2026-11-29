@@ -1,28 +1,34 @@
 # input<TAB>expected<TAB>category
 # EN -> RU keyboard layout (pure & punctuation-preserving)
-ghbdtn vbh	привет мир	layout_basic
-Ghbdtn, vbh!	Привет, мир!	layout_case_punct
-rfr ltkf	как дела	layout_basic
-rfr ltkf?	как дела?	layout_punct
-gj;fkeqcnf	пожалуйста	layout_internal_punct
-[jhjij	хорошо	layout_leading_punct
-hf,jnf	работа	layout_internal_punct
-k.,k.	люблю	layout_trailing_punct
-'nj [jhjij	это хорошо	layout_leading_punct
-;bpym	жизнь	layout_leading_punct
-[kt,	хлеб	layout_boundary_punct
-c]tcnm	съесть	layout_hard_sign
-z gjitk d vfufpby	я пошел в магазин	layout_context_short
-regbnm ntktajy	купить телефон	layout_ecommerce
-crjkmrj cnjbn	сколько стоит	layout_ecommerce
-vjcrdf	москва	layout_city
-gfhjkm	пароль	layout_common
-yjdjcnb	новости	layout_common
-gjujlf	погода	layout_common
-# Mixed layout + protected brands / English
-regbnm iphone	купить iphone	layout_mixed_brand
-regbnm xiaomi bosch	купить xiaomi bosch	layout_mixed_brand
-# Zero-Harm: valid English words, global brands, tech terms (must NEVER break!)
+ghbdtn vbh	привет мир	layout_en_ru_basic
+Ghbdtn, vbh!	Привет, мир!	layout_en_ru_case_punct
+rfr ltkf	как дела	layout_en_ru_basic
+rfr ltkf?	как дела?	layout_en_ru_punct
+gj;fkeqcnf	пожалуйста	layout_en_ru_internal_punct
+[jhjij	хорошо	layout_en_ru_leading_punct
+hf,jnf	работа	layout_en_ru_internal_punct
+k.,k.	люблю	layout_en_ru_trailing_punct
+'nj [jhjij	это хорошо	layout_en_ru_leading_punct
+;bpym	жизнь	layout_en_ru_leading_punct
+[kt,	хлеб	layout_en_ru_boundary_punct
+c]tcnm	съесть	layout_en_ru_hard_sign
+z gjitk d vfufpby	я пошел в магазин	layout_en_ru_context_short
+regbnm ntktajy	купить телефон	layout_en_ru_ecommerce
+crjkmrj cnjbn	сколько стоит	layout_en_ru_ecommerce
+vjcrdf	москва	layout_en_ru_city
+gfhjkm	пароль	layout_en_ru_common
+yjdjcnb	новости	layout_en_ru_common
+gjujlf	погода	layout_en_ru_common
+# Mixed layout + protected brands / clause boundaries
+regbnm iphone	купить iphone	layout_en_ru_mixed_brand
+regbnm xiaomi bosch	купить xiaomi bosch	layout_en_ru_mixed_brand
+ghbdtn. На рисунке ось z	привет. На рисунке ось z	layout_en_ru_clause_boundary
+# RU -> EN conservative keyboard layout
+руддщ цщкдв	hello world	layout_ru_en_basic
+Руддщ, цщкдв!	Hello, world!	layout_ru_en_case_punct
+знерщт вщслук	python docker	layout_ru_en_tech
+шзрщту чшфщьш	iphone xiaomi	layout_ru_en_brand
+# Zero-Harm: valid English words, global brands, tech terms, variables (must NEVER break!)
 купить xiaomi bosch iphone	купить xiaomi bosch iphone	zero_harm_brand
 купить apple macbook pro	купить apple macbook pro	zero_harm_brand
 купить makita dewalt bosch	купить makita dewalt bosch	zero_harm_brand
@@ -42,3 +48,9 @@ https://rulemma.ru/tools/	https://rulemma.ru/tools/	zero_harm_url
 Email: example@example.com Url: http://mascow.com	Email: example@example.com Url: http://mascow.com	zero_harm_url_email
 RTX-4070 WD-40 iPhone 16 Pro	RTX-4070 WD-40 iPhone 16 Pro	zero_harm_sku
 XVII век III II I	XVII век III II I	zero_harm_roman
+Витамин c и ось z	Витамин c и ось z	zero_harm_math_symbol
+вайбовые промпты и скуфы	вайбовые промпты и скуфы	zero_harm_modern_ru
+Nettrader.	Nettrader.	zero_harm_trailing_punct_brand
+Google, Yandex.	Google, Yandex.	zero_harm_trailing_punct_brand
+На канале BBC, KFC и DST Global	На канале BBC, KFC и DST Global	zero_harm_latin_acronyms
+файл hl. exe и исследование BCG.	файл hl. exe и исследование BCG.	zero_harm_short_trailing_punct

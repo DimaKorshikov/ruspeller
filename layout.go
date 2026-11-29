@@ -92,7 +92,7 @@ type layoutDecision struct {
 }
 
 // evaluateLayoutToken evaluates whether an ASCII token was typed in wrong QWERTY layout.
-func (e *Engine) evaluateLayoutToken(tok token, opts Options) layoutDecision {
+func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool) layoutDecision {
 	if opts.DisableLayout || opts.IgnoreLatin {
 		return layoutDecision{}
 	}
@@ -122,10 +122,18 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options) layoutDecision {
 		}
 	}
 
+	trimStr := s[:trimmedLen]
+	// Zero-Harm guard: short Latin ALL-CAPS acronyms (2..5 letters, e.g. "KFC", "BBC", "DST", "WBC", "BCG")
+	// inside normal mixed-case text must NEVER be converted to Cyrillic layout.
+	if textHasLower && len(trimStr) >= 2 && len(trimStr) <= 5 && isAllUpperLetters(trimStr) {
+		return layoutDecision{}
+	}
+
 	hasTrailingPunct := trimmedLen > 0 && trimmedLen < len(s)
 	if hasTrailingPunct {
+		trimLow := strings.ToLower(trimStr)
 		fullDec := e.scoreSingleLayout(s)
-		trimDec := e.scoreSingleLayout(s[:trimmedLen])
+		trimDec := e.scoreSingleLayout(trimStr)
 
 		// If full token maps to a known/core Russian word (e.g. "[kt," -> "хлеб", "k.,k." -> "люблю",
 		// "rhfcbde." -> "красивую") and trimmed does NOT, prefer full!
@@ -139,6 +147,24 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options) layoutDecision {
 			trimDec.trimmedEnd = trimmedLen
 			return trimDec
 		}
+		// Zero-Harm guard: NEVER let trailing sentence punctuation (".", ",", ";", ":") turn a plausible
+		// English/Latin word, brand, or short file/abbreviation ("Nettrader.", "hl.") into unknown Cyrillic!
+		if !fullKnown {
+			if _, isProt := protectedLatinWords[trimLow]; isProt || looksLikeEnglishOrBrand(trimLow) {
+				return layoutDecision{}
+			}
+			// Require internal QWERTY layout punctuation inside trimStr itself if full form is OOV
+			hasInternalPunct := false
+			for i := 0; i < len(trimStr); i++ {
+				if isQWERTYLayoutPunct(rune(trimStr[i])) {
+					hasInternalPunct = true
+					break
+				}
+			}
+			if !hasInternalPunct {
+				return layoutDecision{}
+			}
+		}
 		if fullDec.convert || fullDec.ambiguous {
 			fullDec.trimmedEnd = len(s)
 			return fullDec
@@ -149,6 +175,63 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options) layoutDecision {
 	dec := e.scoreSingleLayout(s)
 	dec.trimmedEnd = len(s)
 	return dec
+}
+
+// evaluateRUToENLayoutToken detects conservative Zero-Harm RU->EN keyboard layout mistakes
+// (e.g. "руддщ цщкдв" -> "hello world", "знерщт" -> "python", "шзрщту" -> "iphone").
+// It NEVER modifies known Russian words, whitelisted words, or phonotactically valid Russian OOV.
+func (e *Engine) evaluateRUToENLayoutToken(tok token, opts Options) layoutDecision {
+	if opts.DisableLayout || opts.DisableRUToENLayout {
+		return layoutDecision{}
+	}
+	if tok.Kind != tokWord {
+		return layoutDecision{}
+	}
+	s := tok.Text
+	if s == "" || !isPureCyrillicWord(s) || strings.ContainsRune(s, '-') {
+		return layoutDecision{}
+	}
+	if opts.IgnoreUppercase && isAllUpperLetters(s) {
+		return layoutDecision{}
+	}
+	norm := normalizeKey(s)
+	if len([]rune(norm)) < 3 {
+		return layoutDecision{}
+	}
+	if e != nil && len(e.whitelist) > 0 {
+		if _, ok := e.whitelist[norm]; ok {
+			return layoutDecision{}
+		}
+	}
+	if e.isKnownLayoutRussian(norm) {
+		return layoutDecision{}
+	}
+
+	// Convert Cyrillic ЙЦУКЕН -> ASCII QWERTY
+	converted := ConvertRUToEN(s)
+	lowEN := strings.ToLower(converted)
+	if !isPureLatinWord(lowEN) || strings.ContainsAny(lowEN, "-'") {
+		return layoutDecision{}
+	}
+	// Require explicit hit in trusted English/tech/brand vocabulary so unknown Russian words
+	// ("вайбовый", "промпты", "скуф") are NEVER mistakenly turned into Latin gibberish.
+	if _, ok := protectedLatinWords[lowEN]; !ok {
+		return layoutDecision{}
+	}
+
+	ruRunes := []rune(norm)
+	// Reject if original Cyrillic already looks like a plausible Russian word
+	if passesRussianPhonotactics(ruRunes) && russianBigramPlausibility(ruRunes) >= 0.45 {
+		return layoutDecision{}
+	}
+
+	return layoutDecision{
+		convert:    true,
+		strong:     true,
+		trimmedEnd: len(s),
+		converted:  converted,
+		confidence: 0.96,
+	}
 }
 
 func (e *Engine) isKnownLayoutRussian(ru string) bool {
@@ -372,8 +455,8 @@ func passesRussianPhonotactics(rs []rune) bool {
 		if prev == r && (r == 'щ' || r == 'ы' || r == 'й' || r == 'э' || r == 'ъ' || r == 'ь' || r == 'х' || r == 'ц' || r == 'ш' || r == 'ч') {
 			return false
 		}
-		// Impossible consonant pairs produced by English words (e.g. "o"->"щ" creates фщ, рщ, пщ, цщ, вщ, дщ, бщ)
-		if r == 'щ' && (prev == 'ф' || prev == 'п' || prev == 'ц' || prev == 'г' || prev == 'к' || prev == 'х' || prev == 'й' || prev == 'ь') {
+		// Impossible consonant pairs produced by English words (e.g. "o"->"щ" creates фщ, пщ, цщ, дщ, вщ, зщ)
+		if r == 'щ' && (prev == 'ф' || prev == 'п' || prev == 'ц' || prev == 'г' || prev == 'к' || prev == 'х' || prev == 'й' || prev == 'ь' || prev == 'д' || prev == 'з' || prev == 'в') {
 			return false
 		}
 		if prev == 'щ' && (r == 'ф' || r == 'п' || r == 'ц' || r == 'к' || r == 'г' || r == 'х' || r == 'з' || r == 'д' || r == 'в' || r == 'б' || r == 'с' || r == 'т' || r == 'р' || r == 'л' || r == 'м') {

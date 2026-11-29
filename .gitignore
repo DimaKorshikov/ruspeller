@@ -4,6 +4,7 @@ bin/
 *.dylib
 *.dll
 *.h
+!capi/libruspell.h
 *.wasm
 build/
 dist/

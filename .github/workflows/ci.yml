@@ -22,13 +22,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Verify versions, manifest, docs & repo hygiene
-        run: python3 tools/release_check.py
+      - name: Verify model manifest integrity (SHA-256 & counts)
+        run: python3 tools/update_manifest.py --check
+
+      - name: Verify versions, manifest, benchmarks, docs & repo hygiene (strict)
+        run: python3 tools/release_check.py --strict
 
       - name: Run Go vet & tests with race detector
         run: |
           go vet ./...
-          go test -v -race ./...
+          go test -count=1 -v -race ./...
 
       - name: Run public example & notebook integration tests
         run: make test-examples

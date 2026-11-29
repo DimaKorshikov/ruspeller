@@ -1,7 +1,7 @@
 # Дорожная карта `ruspell`
 
-> **Статус:** `v0.1.0-dev` (стадия проектирования, бенчмарк-каркаса и подготовки старта `v0.1.0`, 2026-11-29)
-> **Контур:** открытый open-source проект (MIT), сателлит экосистемы [rulemma](https://github.com/DimaKorshikov/rulemma)
+> **Статус:** `v0.1.0-dev` (Go-ядро, чистая 3-слойная модель `2026.11.1` на 3.02M защитных форм, независимый бенчмарк против 6 конкурентов, Light/Dark SVG-графики и 4 примера готовы — готово к срезу `v0.1.0`, 2026-11-29)
+> **Контур:** открытый open-source проект (MIT для кода; происхождение и условия словарной/частотной основы указываются отдельно в `model/manifest.json`), сателлит экосистемы [rulemma](https://github.com/DimaKorshikov/rulemma)
 > **Стек:** единое ядро Go `stdlib` (0 зависимостей) → `C-ABI (ABI=1)` + `WASM` → Python (`PyPI`/`conda-forge`), TS/JS (`npm`), PHP (`Composer`), C# (`NuGet`), Java/Kotlin (`Maven`), CLI
 
 ---
@@ -12,18 +12,18 @@
 
 **Принцип «не делать монстра»:**
 - Внутри `ruspell`:
-  - защитный слой Zero-Harm (не трогать валидные слова, числа с единицами, артикулы, URL, римские цифры, пользовательский белый список брендов и терминов);
-  - детектор и корректор раскладки EN↔RU (`ghbdtn` → `привет`, включая смешанные и частично битые запросы с защитой английских слов и брендов);
-  - исправление склеенных и разорванных слов (`купитьтелефон` → `купить телефон`, `в ме сте` → `вместе`) и подсветка повторов подряд (`на на Кипр`);
-  - компактный индекс удалений (SymSpell + Bloom-фильтр) в плоских байтовых аренах Go без GC-указателей с самого старта (`v0.1.0`, по опыту `rulemma v0.4`);
-  - вероятностный скоринг Noisy Channel: квантованные униграммы и биграммы (MPHF) + матрица ошибок ЙЦУКЕН и частых русских фонетических/орфографических замен;
-  - профили строгости (`ProfileSafe` — максимальный Precision / минимум ложных правок, `ProfileBalanced` — баланс для общих текстов и запросов);
-  - структурированный вывод `Check(text)` с координатами `Pos`, `Len`, `Row`, `Col`, `Word`, `Candidates`, `Kind` (`typo|layout|split|merge|repeat`) и `Confidence` + прозрачные опции (`IgnoreDigits`, `IgnoreURLs`, `IgnoreUppercase`, `IgnoreLatin`, `IgnoreRomanNumerals`, `IgnoreCapitalization`, `FindRepeatWords`, `ByWords`);
-  - единая модель загрузки `LoadFS` / `LoadMemory` / `LoadTable` (ленивая дозагрузка таблиц в WASM) и zero-copy overlay `WithWhitelist` / `WithOverrides` (общие read-only арены без копирования десятков МБ памяти).
+  - защитный слой Zero-Harm (не трогать валидные слова, числа с единицами, артикулы, URL, email, хештеги, римские цифры, пользовательский белый список брендов и терминов);
+  - детектор и корректор раскладки EN↔RU (`ghbdtn` → `привет`, включая внутрисловную пунктуацию `gj;fkeqcnf`, `[jhjij`, `hf,jnf`, `k.,k.`, `'nj` и консервативный обратный `RU→EN` вроде `руддщ цщкдв → hello world`) с локализацией контекста в пределах фразы и защитой английских слов/брендов;
+  - исправление склеенных и разорванных слов (`купитьтелефон` → `купить телефон`, `в ме сте` → `вместе`, этап `v0.2.0`) и подсветка повторов подряд (`на на Кипр`);
+  - компактный индекс удалений (префиксный SymSpell + Bloom-фильтр) в плоских байтовых аренах Go без GC-указателей;
+  - вероятностный скоринг Noisy Channel: квантованные униграммы (`v0.1`) и биграммы (`v0.2`) + матрица ошибок ЙЦУКЕН и частых русских фонетических/орфографических замен;
+  - профили строгости (`ProfileSafe` — максимальный Precision, воздержание от автоправки при точной ничьей кандидатов; `ProfileBalanced` — более широкий recall на несловарных опечатках при сохранении защиты валидных слов до появления контекста);
+  - структурированный вывод `Check(text)` с координатами `Pos`, `Len`, `Row`, `Col`, `Word`, `Candidates`, `Kind` (`typo|layout|split|merge|repeat|override`) и `Confidence` + прозрачные опции (`CheckDigits`, `CheckURLs`, `CheckRomanNumerals`, `IgnoreUppercase`, `IgnoreLatin`, `FindRepeatWords`, `ByWords`);
+  - единая модель загрузки `Load` / `LoadFS` / `LoadMemory` / `LoadTable` со строгой проверкой `manifest.json` (`schema_version`, `engine_min_version`, `SHA-256`, `counts`, rollback при ошибке) и zero-copy overlay `WithWhitelist` / `WithOverrides` поверх общих read-only арен.
 - Строго вне `ruspell`:
   - морфология, лемматизация, склонение (`rulemma`);
   - индексный фонетический матчинг справочников брендов/организаций (`rufuzzy`);
-  - нейросети (FredT5/M2M100/BERT, PyTorch, ONNX) — для задач, где нужны 100-миллисекундные трансформеры на GPU, есть `ai-forever/sage`;
+  - нейросети (FredT5/M2M100/BERT, PyTorch, ONNX) — для задач с GPU-трансформерами есть `ai-forever/sage`;
   - пунктуация, стилистика и синтаксический рерайт предложений;
   - закрытые коммерческие белые списки брендов и отраслевые словари частот (подключаются пользователем извне поверх открытого ядра через `WithWhitelist` / `WithOverrides`).
 
@@ -36,117 +36,107 @@
 | Контракт | Где фиксируется | Правила инкремента и совместимости |
 |---|---|---|
 | **Версия движка** | `version.go` (`Version`) | До `v1.0.0`: `0.X.0` — крупный этап, `0.X.Y` — багфиксы и калибровка весов без слома API. Расширение Go API строго через `Options` / `With*` и именованные `struct`; контроль `apidiff` против прошлого тега |
-| **C-ABI контракт** | `version.go` (`ABIVersion = 1`) | Строго append-only (`ruspell_*`). С первого дня C-ABI экспортируются `ruspell_abi_version()`, `ruspell_version()` и `ruspell_free_str()` (для совместимости с Windows `win_amd64`). Все обёртки (Python, Node FFI, PHP, C#, Java) проверяют ABI при загрузке |
-| **Схема бинарной модели** | `version.go` (`ModelSchemaVersion = 1`) | Бинарный заголовок файла модели и `model/manifest.json` проверяют `ModelSchemaVersion` и `engine_min_version`. Код обратно совместим с моделями без биграмм (работает в униграммном режиме) |
-| **Версия частотной модели** | `model/manifest.json` (`model_version: YYYY.MM.N`, SHA-256) | Обновляется при пересборке частотника/защитного словаря; детерминированная воспроизводимость результатов |
+| **C-ABI контракт** | `version.go` (`ABIVersion = 1`, `v0.3.0+`) | Строго append-only (`ruspell_*`). Экспортируются `ruspell_abi_version()`, `ruspell_version()`, `ruspell_free_str()` и `ruspell_free_engine()`; все обёртки проверяют ABI при загрузке |
+| **Схема модели** | `version.go` (`ModelSchemaVersion = 1`) | `Load`/`LoadFS`/`LoadMemory`/`LoadTable` строго проверяют `schema_version`, SemVer `engine_min_version`, `SHA-256` и `counts`. При ошибке догрузки сохраняется предыдущий рабочий снимок |
+| **Версия частотной модели** | `model/manifest.json` (`model_version: YYYY.MM.N`, SHA-256) | Отдельно фиксирует происхождение 3 слоёв (униграммы, защитные формы, условия распространения) и контрольные суммы для детерминированной воспроизводимости |
 
-**Дополнительные инженерные инварианты (перенесены из опыта `rulemma`):**
-- **Python API (`0` pip-зависимостей):** новые параметры только keyword-only после `*`; защита от `os.fork()` через `_LOADED_PID` с явным `RuntimeError` и автотестами (`fork-after-load` / `spawn`); однопроходный батчевый API с чанкингом (`50k`).
-- **Обязательный контроль качества при каждом релизе (`make release-check` + CI):**
-  - единая синхронизация версий, `manifest.json` (SHA-256 и счётчики), цифр в `README.md` с `benchmarks/results.json`, `CHANGELOG.md` и чистота git (`tools/release_check.py`);
-  - `go vet ./...`, `go test -v -race ./...`, золотые тесты `tests/golden/`, прогон всех примеров `examples/01..N` и валидация Jupyter-тетрадок `examples/notebooks/*.ipynb` (`make test-examples`);
-  - обязательный отчёт **«Исправлено (`Fix Rate / P / R / F1`) vs Испорчено (`Broken Rate`)»** на открытых эталонах `RUSpellRU`, `MultidomainGold` и `RuSpellGold` + `bench_gate` (нет деградации скорости `> -10%` и RSS `> +10%`).
+**Обязательный контроль качества при каждом релизе (`make test` + `python3 tools/release_check.py --strict`):**
+- Для стабильных (не `-dev`) версий и флага `--strict` отсутствие `model/manifest.json`, `benchmarks/results.json`, `benchmarks/RESULTS.md` или провал порога `Broken Rate` **блокирует выпуск**.
+- Все Go-тесты проходят с `-count=1 -race ./...` (включая детерминизм при ничьих, идемпотентность и атомарность `LoadTable`), все примеры `examples/` и тетрадки `examples/notebooks/` проверяются по фактическому выводу в `tests/test_examples.py`.
 
 ---
 
-## 3. Карта конкурентов по языкам и контуры бенчмарков
+## 3. Карта конкурентов по языкам, 3-слойная модель и контуры бенчмарков
 
 Подробный разбор всех конкурентов и протокол замеров см. в [docs/research/2026-11-29-cross-language-competitors-and-bindings.md](docs/research/2026-11-29-cross-language-competitors-and-bindings.md).
 
-### 3.1. С кем сравниваем `ruspell` в каждом языке
+### 3.1. Архитектура 3 слоёв открытой модели `v0.1.0`
+1. **Слой кандидатов и частот (`unigrams.tsv.gz`):** агрегированные квантованные частоты чистой письменной русской речи, прошедшие валидацию против чистого канонического словаря (без сырых текстов СМИ, без шумных ASR-субтитров и без случайных опечаток).
+2. **Слой защитных валидных форм (`valid_words.tsv.gz`):** только чистые канонические формы (OpenCorpora без OOV-опечаток + слой современного русского 2018–2026 + единицы СИ/IT) — **без** сырого импорта ключей лемматизатора, где могут встречаться частые опечатки (`манитор`, `аккамулятор`, `кросовки`, `телфон`). Проверяется двумя встречными тестами: «редкие/современные верные формы защищены» vs «типовые опечатки НЕ в `valid_words` и исправляются».
+3. **Метаданные и атрибуция (`model/manifest.json`):** версия `YYYY.MM.N`, `schema_version`, `engine_min_version`, `counts`, `sha256` и явное разделение лицензии кода (`MIT`) и происхождения словарных/частотных таблиц.
 
-| Экосистема | Основные конкуренты для сравнения | Главные слабости конкурентов на русском |
-|---|---|---|
-| **Python** *(контур 1, каждый релиз)* | `JamSpell`, `Hunspell` (`pyenchant`/`spylls`), `symspellpy`, `pyspellchecker`, `autocorrect`, `pyaspeller` + ориентиры `SAGE` (`FredT5`, `GPT-4`) и `Яндекс.Спеллер` | `JamSpell` сломан на Python 3.12+ (SWIG), `138–341 МБ` RAM, `P = 25.7%` на `MultidomainGold`; `Hunspell` даёт `Broken Rate 3–7%`; у `symspellpy` нет RU-модели/ЙЦУКЕН/раскладки; нейросети и LLM медленны/дороги и требуют GPU |
-| **Go** *(контур 1, нативный)* | `sajari/fuzzy`, `snapp-incubator/go-symspell`, cgo-обёртки к `Hunspell` | Нет готового русского частотника, раскладки, склеек и Zero-Harm; cgo ломает кросс-компиляцию и WASM |
-| **TypeScript / JS (`npm`)** *(контур 2, Волна 1)* | `nspell + dictionary-ru`, `typo-js`, `spell-checker-js`, `spellchecker-wasm`, `convert-layout`, `yaspeller`/`yandex-speller` | Либо слепая замена раскладки (`convert-layout` ломает бренды), либо тяжёлый словарный Hunspell без контекста, либо облачный API с лимитами |
-| **PHP 8.x (`Composer`)** *(контур 2, Волна 1)* | `ext-pspell` (удалён из ядра PHP 8.4 → PECL), `ext-enchant`, `tigitz/php-spellchecker` (CLI-обёртка к Hunspell/Aspell/LanguageTool) | Нет быстрого локального движка без внешних бинарников/демонов и боли установки на PHP 8.4+ |
-| **C# / .NET (`NuGet`)** *(контур 2, Волна 2)* | `WeCantSpell.Hunspell`, `NHunspell`, `SymSpell` (.NET) | Словарный Hunspell без контекста/раскладки или «голый» SymSpell без русской модели и Zero-Harm |
-| **Java / Kotlin (`Maven`)** *(контур 2, Волна 2)* | `LanguageTool`, `Apache Lucene DirectSpellChecker`, `Hunspell JNA` | `LanguageTool` требует `1–4 ГБ` JVM heap; Lucene привязан к своему индексу и не чинит раскладку/склейки |
-| **Rust (`crates.io`) / C++** *(по спросу, Волна 3)* | `zspell`, `spellbook`/`hunspell-rs`, `symspell_rs`, `Nuspell`/`Hunspell` | Словарные движки без контекста или алгоритмы без готовой русской модели и Zero-Harm |
-
-### 3.2. Честные эталоны и Gate-критерии
-
-Данные и эталоны — строго лицензионно чистые (без скрейпинга или дистилляции проприетарных облачных API вроде Яндекс.Спеллера / СБ ОРФО™):
+### 3.2. Независимые эталоны и честный протокол замера
 - **Открытые ручные эталоны (`eval`, скачиваются в `benchmarks/data/`):**
-  - **AI Forever `SAGE` (`MIT`):** `RUSpellRU` (`2 008` пар), `MultidomainGold` (`4 107` пар, 7 доменов), `MedSpellChecker`, `GitHubTypoCorpusRu`;
-  - **`RuSpellGold` (`Apache-2.0`):** `1 711` пар;
-  - **Открытые регрессионные наборы репозитория (`tests/golden/`):** `golden_layout.tsv`, `golden_guardrails.tsv`, `golden_typos.tsv`, `golden_split_merge.tsv`, `golden_zero_harm.tsv` и 50 контрастных пар `safe` vs `balanced`.
-- **Чистые источники для построения открытой частотной модели:**
-  - Агрегированные квантованные частоты (1-граммы и 2-граммы) чистой письменной русской речи (наружу только числовые таблицы, без сырых текстов и без шумных автосубтитров речи);
-  - Очищенный морфологический словарь валидных словоформ на базе открытого `rulemma` (225k+ форм, включая слой живого современного русского 2018–2026) как опора Zero-Harm;
-  - Синтетический генератор русских ошибок (ЙЦУКЕН, фонетика, перестановки, раскладка, склейки) для калибровки весов `P(typo | w)`.
-- **Изолированные замеры (`benchmarks/compare_models.py`):** каждый конкурент запускается в отдельном подпроцессе (честный пик RSS и холодный старт), результаты сохраняются в `benchmarks/results.json`, откуда строятся `benchmarks/RESULTS.md` и Light/Dark SVG-графики `assets/*-{light,dark}.svg`.
+  - **AI Forever `SAGE` (`MIT`):** `RUSpellRU test` (`2 008` пар; `train` используется отдельно для калибровки, без утечки в `test`) и `MultidomainGold test` (`4 107` пар, 7 доменов);
+  - **`RuSpellGold` (`Apache-2.0`, `1 711` пар):** все `1 711` пар целиком входят в `MultidomainGold` — публикуем отдельно как исторический 5-доменный срез, **не усредняя** оба набора как независимые;
+  - **Контроль `Broken Rate` раскладки и чистых текстов:** `>= 1 500` независимых чистых запросов/предложений (статистическая верхняя 95%-я граница `< 0.2%` при `0` ошибок), с раздельным учётом направлений `EN→RU` и `RU→EN`, неверных замен на опечатках и порчи изначально правильных слов.
+- **Обязательный минимум Контура 1 (5 участников, единый оценщик, изолированные подпроцессы):**
+  1. `No-Op` (оставить ввод — нулевая линия);
+  2. `ruspell` (`ProfileSafe` и `ProfileBalanced`);
+  3. `Hunspell` (`ru_RU` с зафиксированным словарём и политикой выбора top-1);
+  4. `JamSpell` (фиксированная модель или явный статус отказа сборки на Python 3.12+);
+  5. `SymSpell` (`symspellpy` на тех же униграммах + опционально стандартный частотник SymSpell).
+- **Внешние ориентиры:** `Яндекс.Спеллер` (строго как внешний eval-ориентир, без дистилляции ToS / СБ ОРФО™) и `SAGE FredT5` / `GPT-4` с явным разделением протоколов оценки (`ruspelleval` vs `ERRANT Spell`).
 
-**Критерии прохождения Gate:**
-1. **Gate 1 (`v0.1.0` — Zero-Harm + раскладка EN↔RU + униграммный SymSpell на аренах):**
-   - Раскладка EN↔RU: точность `> 98%` при `Broken Rate < 0.2%` на смешанных RU/EN запросах (не ломает `apple`, `bosch`, `xiaomi`, `iphone`!).
-   - Скорость: `> 100 000` слов/с в одном потоке Go, память модели `< 35 МБ` (плоские байтовые арены без GC).
-2. **Gate 2 (`v0.2.0` — биграммная MPHF-модель + склейки/разделения + ЙЦУКЕН/фонетика + CLI):**
-   - Превзойти `JamSpell` и `Hunspell` на `RUSpellRU` (`F1 > 45–55%`, против `36.9%` у `JamSpell` и `33.0%` у `Hunspell`) и `MultidomainGold` (`F1 > 36–45%`, против `28.0%` и `23.0%`) при **существенно более высоком Precision**;
-   - **Zero-Harm:** `Broken Rate < 0.5%` на чистом контрольном наборе (включая редкие слова, бренды и современную лексику 2018–2026);
-   - Память полной модели с биграммами `< 50–80 МБ` RAM (`2–5×` компактнее `JamSpell` с его `138–341 МБ`) и скорость `> 30 000–50 000` слов/с на CPU.
+### 3.3. Чёткие Gate-критерии (без размытых вилок)
+
+1. **Gate 1 (`v0.1.0` — надёжное ядро + чистая 3-слойная модель + независимый стенд):**
+   - **Раскладка (`EN→RU` и `RU→EN` раздельно):** точность `EN→RU >= 98%` на регрессионном/валидационном наборе, `Broken Rate < 0.2%` на независимой чистой выборке `>= 1 500` строк (не ломает бренды, английские слова и обозначения вроде `ось z`).
+   - **Униграммные опечатки (на независимом `RUSpellRU test` / `MultidomainGold test`):**
+     - **Zero-Harm:** `Broken Rate < 0.5%` на чистых словах в `ProfileSafe`;
+     - **Полезность униграммного ядра:** `ProfileSafe` **существенно обгоняет `Hunspell ru_RU` по Precision и F1** (минимум: `RUSpellRU F1 >= 42%` и `Precision >= 70%`, `MultidomainGold F1 >= 30%` и `Precision >= 55%` при `Broken Rate < 0.5%`).
+   - **Раздельные бюджеты производительности и памяти (на реальной модели `v0.1.0`, 1 поток Go):**
+     - вес модели на диске (`.tsv.gz`): `< 5 МБ`;
+     - установившийся `HeapAlloc` / RSS после загрузки: `< 55 МБ`;
+     - пиковый RSS при загрузке/построении индекса: `< 110 МБ`;
+     - скорость на реальных текстах (`RUSpellRU`/`MultidomainGold`, 1 поток Go): `>= 80 000 слов/с`.
+2. **Gate 2 (`v0.2.0` — контекстные биграммы + склейки/разрывы + профили + CLI):**
+   - Превзойти `JamSpell` (`36.9%` / `28.0%`), `Hunspell` (`33.0%` / `23.0%`) и `SymSpell LookupCompound`:
+     - **`RUSpellRU test`:** минимум `F1 >= 50%` (цель `>= 58%`) при `Precision >= 72%` (`ProfileSafe`);
+     - **`MultidomainGold test`:** минимум `F1 >= 38%` (цель `>= 45%`) при `Precision >= 55%` (`ProfileSafe`);
+   - **Zero-Harm:** `Broken Rate < 0.5%` на чистом контрольном наборе;
+   - **Раздельные бюджеты памяти и скорости (с биграммами):** установившийся RSS `<= 80 МБ` (цель `<= 55 МБ`), скорость `>= 30 000 слов/с` (цель `>= 50 000 слов/с`), с отдельным замером вклада биграмм, склеек и сжатия (выбор MPHF / схемы сглаживания по результату замера).
 
 ---
 
 ## 4. Этапы развития (`v0.1.0` → `v1.0.0`)
 
-### Этап 0 — Инициализация, ресёрч и стандарт качества ✅ (2026-11-29)
-- Создан репозиторий (MIT, Go `1.23`, `go.mod`, `version.go`, `CHANGELOG.md`, `ROADMAP.md`, `Makefile`).
-- Проведены два базовых исследования:
-  - [docs/research/2026-11-29-landscape-and-architecture.md](docs/research/2026-11-29-landscape-and-architecture.md) — рынок, точные метрики `SAGE`, архитектура `JamSpell` / `Яндекс.Спеллера`, выбор Go;
-  - [docs/research/2026-11-29-cross-language-competitors-and-bindings.md](docs/research/2026-11-29-cross-language-competitors-and-bindings.md) — карта конкурентов во всех 8 экосистемах (Python, Go, JS/TS, PHP, C#, Java, Rust, Cloud), свободные имена во всех 5 реестрах, протокол 2-контурного бенчмарка и волны биндингов.
+### Этап 0 — Инициализация и ресёрч ✅ (2026-11-29)
+- Репозиторий (MIT, Go `1.23`, `go.mod`, `version.go`, `CHANGELOG.md`, `ROADMAP.md`, `Makefile`).
+- Исследования рынка, конкурентов во всех 8 экосистемах и протокола бенчмарков:
+  - [docs/research/2026-11-29-landscape-and-architecture.md](docs/research/2026-11-29-landscape-and-architecture.md)
+  - [docs/research/2026-11-29-cross-language-competitors-and-bindings.md](docs/research/2026-11-29-cross-language-competitors-and-bindings.md)
 
-### Этап 1 — `v0.1.0`: Каркас качества, Zero-Harm, раскладка EN↔RU и униграммный SymSpell на аренах
-- **Инфраструктура качества с первого дня:** `tools/release_check.py`, `CONTRIBUTING.md`, `.github/workflows/ci.yml`, `tests/golden/` (`golden_layout.tsv`, `golden_guardrails.tsv`, `golden_typos.tsv`, `golden_zero_harm.tsv`).
-- **Публичный Go API (`ruspell.go`, `options.go`):** `Fix(text)`, `FixLayout(text)`, `Check(text) Result` (координаты `Pos/Len/Row/Col`, `Kind`, `Confidence`, `Candidates`, флаги `IgnoreDigits`, `IgnoreURLs`, `IgnoreUppercase`, `IgnoreLatin`, `IgnoreRomanNumerals`, `IgnoreCapitalization`, `FindRepeatWords`, `ByWords`), `LoadFS`/`LoadMemory`/`LoadTable`, zero-copy `WithWhitelist`/`WithOverrides`.
-- **Guardrails (`guard.go`):** классификатор неприкосновенных токенов — URL, email, хештеги, числа и числа+единицы (`256гб`, `12в`), артикулы/модели (`RTX-4070`, `WD-40`), римские цифры, КАПС, белый список и опора на очищенный словарь валидных форм `rulemma` (включая слой 2018–2026).
-- **Корректор раскладки (`layout.go`):** детектор ЙЦУКЕН↔QWERTY (символьные биграммы + словарь) с защитой английских слов и латинских брендов.
-- **Униграммный SymSpell + ЙЦУКЕН/фонетика (`arena.go`, `symspell.go`, `error_model.go`):** delete-индекс (`maxEdit=2`) поверх плоских байтовых арен без GC-указателей + Bloom-фильтр + взвешенная матрица ошибок + `model/manifest.json` (`tools/update_manifest.py`).
-- **Контур 1 бенчмарка (`benchmarks/`):** изолированные замеры на `RUSpellRU`, `MultidomainGold`, `RuSpellGold` и `Zero-Harm` против `JamSpell`, `Hunspell`, `symspellpy`, `pyspellchecker`, `autocorrect` (плюс опциональный `--with-yandex` и ориентиры `SAGE`/`GPT-4`) + `benchmarks/render_charts.py` (Light/Dark SVG).
-- **Первые проверяемые примеры (`examples/01..03`, Go + `tests/test_examples.py`):** `01_layout_fixer`, `02_zero_harm_guardrails`, `03_typo_correction_basics`.
-- **Проверка Gate 1 + релизный бриф и анонс.**
+### Этап 1 — `v0.1.0`: Надёжное ядро, чистая 3-слойная модель и независимый стенд ✅ (ready to tag)
+- **Ядро Go (`options.go`, `ruspell.go`, `memfs.go`, `tokenizer.go`, `guard.go`, `layout.go`, `error_model.go`, `arena.go`, `symspell.go`):** ✅ реализовано и покрыто регрессиями (`-count=1 -race`, детерминизм при ничьих, идемпотентность, строгая валидация `manifest.json` + rollback при ошибке `LoadTable`, 48-битный `compactValidSet` без GC-указателей, локализация контекста раскладки по фразам, `EN→RU` и консервативный `RU→EN`, защита латинских/русских аббревиатур, `TitleCase` имён в середине фразы, коллапс 3+ повторов букв).
+- **Инфраструктура качества:** ✅ `tools/release_check.py --strict`, `tools/update_manifest.py --check`, `CONTRIBUTING.md`, `.github/workflows/ci.yml`, `tests/golden/` (`golden_layout.tsv`, `golden_guardrails.tsv`, `golden_typos.tsv`, `golden_zero_harm.tsv`), 4 проверяемых Go-примера `examples/01..04` с проверкой `stdout` в `tests/test_examples.py`.
+- **Чистая 3-слойная модель `model/` (`2026.11.1`, `2.06 МБ`):** ✅ `65 000` чистых униграмм (`unigrams.tsv.gz`) + `2 957 123` защитных форм (`valid_words.fc.gz`, front-coded OpenCorpora без `Erro`/`Dist`/`Abbr` + современный русский 2018–2026 + CLDR единицы + стандартные RU-сокращения) + встречный тест `TestBundledModelGate` (`0/22` опечаток в `valid_words`, `21/21` опечаток чинится, `15/15` чистых фраз защищено).
+- **Независимый стенд `benchmarks/` и Light/Dark SVG `assets/`:** ✅ прогнан на `RUSpellRU test` (2 008), `MultidomainGold test` (4 107), `RuSpellGold` (1 711 subset) и `2 020` чистых строках раскладки: `ruspell Safe` — `RUSpellRU F1 = 44.0%` (`P = 64.7%`, `Broken = 0.21%`), `MultidomainGold F1 = 42.2%` (`P = 57.4%`, `Broken = 0.43%`), раскладка `EN→RU 22/22`, `RU→EN 4/4`, `Clean Broken = 0/2 020` (`0.000%`, Clopper-Pearson 95% upper `0.148%`), `436k слов/с` (1 поток Go), `37.9 МБ` RSS после загрузки (`33.5 МБ` Heap, `73.2 МБ` пик). Обходит `Hunspell` (+14.5/+15.9 п.п. F1, в 9–10× меньше порчи), `symspellpy`, `autocorrect` и `pyspellchecker`. *(Единственное открытое расхождение с целевым `RUSpellRU P >= 70%` — `64.7%` из-за слитных фраз вроде `вообщем`/`ктото`, которые закрываются сегментацией `segment.go` в `v0.2.0`.)*
+- **Готово к релизному срезу `v0.1.0`:** после подтверждения владельца — смена версии `0.1.0-dev` → `0.1.0`, тег/push, проверка CI и релизный анонс.
 
-### Этап 2 — `v0.2.0`: Контекстные биграммы (MPHF), склейка/разделение, профили и потоковый CLI
-- **Сжатая языковая модель (`lm_mphf.go`):** Minimal Perfect Hash (CHD / RecSplit) + 16-битный проверочный хэш + 16-битные логарифмически квантованные частоты для униграмм и биграмм в плоской арене без GC; Kneser-Ney / Stupid Backoff для окна `±1..2`.
-- **Склейки и разрывы (`segment.go`):** `купитьтелефон` → `купить телефон`, `в ме сте` → `вместе` с проверкой прироста правдоподобия и защитой валидных сложных слов (`электросамокат`, `видеокарта`).
-- **Профили строгости (`ProfileSafe`, `ProfileBalanced`) и внешние оверлеи:** zero-copy `WithWhitelist` / `WithOverrides` + 50 контрастных пар `safe` vs `balanced`.
-- **Потоковый CLI (`cmd/ruspell`):** режимы `fix`, `layout`, `check --json`, `tsv --workers N`, `version`, `info`.
-- **Примеры (`examples/04..07`):** `04_split_and_merge`, `05_safe_vs_balanced_profiles`, `06_custom_whitelist_and_overrides`, `07_go_and_cli_pipeline`.
-- **Проверка Gate 2 + обновление SVG-графиков (`version-evolution`, `benchmark`, `pipeline`) + релизный бриф.**
+### Этап 2 — `v0.2.0`: Контекстные биграммы, склейка/разделение, профили и потоковый CLI
+- **Контекстная биграммная модель (`lm_mphf.go`):** поэтапный замер простого биграммного скоринга → выбор оптимальной схемы сжатия (MPHF + проверочный отпечаток с контролем ложных совпадений) и сглаживания (Kneser-Ney / Stupid Backoff) по фактическому приросту F1/Precision и бюджету RAM.
+- **Склейки и разрывы (`segment.go`):** `купитьтелефон` → `купить телефон`, `в ме сте` → `вместе` (операции `1→N` и `N→1`, защита сложных слов `электросамокат`, `видеокарта`), прямое сравнение с `SymSpell LookupCompound`.
+- **Профили (`ProfileSafe`, `ProfileBalanced`) и контрастный набор:** 50 контрастных пар `safe` vs `balanced` (выделенная калибровка на `dev`).
+- **Потоковый CLI (`cmd/ruspell`):** `fix`, `layout`, `check --json`, `tsv --workers N`, `version`, `info` + проверяемый CLI-пример `examples/07_go_and_cli_pipeline` в `tests/test_examples.py`.
+- **Проверка Gate 2 + обновление SVG-графиков и релизный бриф.**
 
 ### Этап 3 — `v0.3.0`: Стабильный C-ABI (`ABI=1`), Python `ctypes`, WASM и Jupyter-тетрадки
-- **Стабильный C-ABI (`capi/`, `ABIVersion=1`):** append-only экспорт (`ruspell_abi_version`, `ruspell_version`, `ruspell_free_str`, `ruspell_load`, `ruspell_fix`, `ruspell_fix_batch`, `ruspell_fix_layout`, `ruspell_check`).
-- **Python-пакет (`python/ruspell/`, 0 pip-зависимостей):** `ctypes`, проверка ABI, защита от `os.fork()` (`_LOADED_PID` + тесты `fork`/`spawn`), батчевый API с чанкингом, keyword-only опции.
-- **WebAssembly (`cmd/ruspell-wasm`, `make build-wasm`):** 3 профиля по схеме `rulemma` — `ruspell-thin.wasm` (раскладка + `LoadMemory`/`LoadTable` по `fetch()`), `ruspell-core.wasm` (раскладка + компактный униграммный SymSpell).
-- **Примеры (`examples/08..10`) и 5 Jupyter-тетрадок (`examples/notebooks/01..05.ipynb` с Google Colab):**
-  - локальные примеры: `08_jamspell_hunspell_migration`, `09_batch_million_queries`, **`10_ruspell_to_rulemma_pipeline`**;
-  - Colab-тетрадки (с автовалидацией в `tests/test_examples.py`: `outputs: []`, `compile()`, без секретов): быстрый старт, Zero-Harm для e-commerce, склейки и профили, сквозной конвейер `ruspell → rulemma`, батч CSV/TSV и HTTP API.
+- **Стабильный C-ABI (`capi/`, `ABIVersion=1`):** публичный заголовок `capi/libruspell.h` (исключён из `*.h` в `.gitignore`), явный жизненный цикл экземпляра (`ruspell_load` / `ruspell_free_engine` / `ruspell_free_str`), владение строками, тест C-потребителя и кросс-языковой тест совпадения координат на тексте с **emoji + переносом строки + многобайтовой кириллицей** (UTF-8 байты vs Unicode code points vs UTF-16 code units).
+- **Python-пакет (`python/ruspell/`, 0 pip-зависимостей):** `ctypes`, проверка ABI, защита от `os.fork()` (`_LOADED_PID` + тесты `fork`/`spawn`), батчевый API с замеренным размером чанка, keyword-only опции.
+- **WebAssembly (`cmd/ruspell-wasm`, `make build-wasm`):** 2 чётко определённых профиля — `ruspell-thin.wasm` (раскладка + `LoadMemory`/`LoadTable` по `fetch()`) и `ruspell-core.wasm` (раскладка + компактный униграммный SymSpell), выбор дополнительных профилей строго по измеренному gzip-размеру.
+- **Примеры (`examples/08..10`) и Jupyter-тетрадки (`examples/notebooks/`):** привязаны к реально доступным артефактам сборки; `outputs: []` в git + проверка выполнения в чистом окружении.
 
 ### Этап 4 — `v0.5.0`: Публикация в PyPI (`pip install ruspell`) и `conda-forge`
-- 5 предсобранных wheels (`py3-none-<plat>`: Linux `manylinux_2_28` x86_64/aarch64, macOS arm64/x86_64, Windows `win_amd64`) + `sdist` через GitHub Actions OIDC Trusted Publishing (`license = "MIT"`, `setuptools>=77`, тест установки из `/tmp` без Go).
-- Версионированная раздача компактных моделей с проверкой SHA-256 через `manifest.json`.
-- Подача рецепта (`recipe.yaml`, `go-cgo`) в `conda-forge/staged-recipes`.
-- *Важно:* собранные на этом этапе артефакты (`.so/.dylib/.dll` под 5 платформ + `.wasm`) становятся общей базой для всех языковых волн ниже без дублирования логики.
+- 5 предсобранных wheels (`py3-none-<plat>`: Linux `manylinux_2_28` x86_64/aarch64, macOS arm64/x86_64, Windows `win_amd64`) + `sdist` через GitHub Actions OIDC Trusted Publishing; каждый wheel проверяется отдельно на целевой платформе **без Go**.
+- Версионированная раздача моделей с проверкой SHA-256 через `manifest.json`.
+- Раздельные вехи: (1) публикация PyPI → (2) подача рецепта `recipe.yaml` (`go-cgo`) в `conda-forge/staged-recipes` → (3) принятие сопровождающими.
 
 ### Этап 5 — `v0.6.0` (Волна 1 биндингов): TypeScript / JavaScript (`npm`) и PHP 8.x (`Packagist / Composer`)
-Контур: **`[PUBLIC: ruspell]`** — максимальный охват веб-разработчиков и e-commerce в РФ минимальной ценой.
+Контур: **`[PUBLIC: ruspell]`** (переиспользует артефакты CI `.wasm` и `.so/.dylib/.dll`).
 - **#1 ⭐ TypeScript / JavaScript (`npm i ruspell`):**
-  - тонкая TS-обёртка с полными `.d.ts` типами поверх готового `ruspell-thin.wasm` / `ruspell-core.wasm` — работает в браузере, Next.js/Astro, Node.js 22/24, Bun, Deno и Cloudflare/Vercel Edge без `node-gyp` и компиляторов;
-  - **боевой dogfooding на [rulemma.ru](https://rulemma.ru/) (`/tools/keyboard-layout/`, `/tools/spellcheck/`):** перевод фронтенда браузерных инструментов с ручной обвязки `wasm_exec.js` / Web Worker на официальный `npm`-пакет `ruspell` (обкатка Astro/Vite, Web Worker, Cache Storage и всех браузеров на живом трафике; при этом в браузерном npm/WASM остаётся только открытое ядро и базовая модель, а расширенные коммерческие белые списки живут строго на сервере в HTTP API);
-  - **Контур 2 бенчмарка (JS):** `ruspell` (WASM) vs `nspell + dictionary-ru`, `typo-js`, `spell-checker-js`, `convert-layout` (размер бандла, старт, скорость, `F1`, `Broken Rate`, раскладка).
+  - тонкая TS-обёртка (`.d.ts`) поверх `ruspell-thin.wasm` / `ruspell-core.wasm`;
+  - пошаговая обкатка на [rulemma.ru](https://rulemma.ru/): собрать WASM → реализовать первый браузерный инструмент (`/tools/keyboard-layout/`, затем `/tools/spellcheck/`) → проверить npm-кандидат в браузере и Node.js → проверить паритет ответов с Go → проверить обновление кэша и откат (отдельная проверка рантаймов Bun / Deno / Cloudflare Workers из-за отличий загрузки WASM; приватные белые списки остаются строго в серверном HTTP API);
+  - **Контур 2 бенчмарка (JS):** `ruspell` (WASM) vs `nspell + dictionary-ru`, `typo-js`, `spell-checker-js`, `convert-layout` (размер бандла, старт, расходы обёртки, `F1`, `Broken Rate`, раскладка).
 - **#2 PHP 8.x (`composer require ruspell/ruspell`):**
-  - встроенный `PHP FFI` (~150 строк поверх `libruspell.so` — закрывает боль удаления `ext-pspell` из ядра PHP 8.4) + лёгкий HTTP-клиент к `rulemma.ru/v1/*` для shared-хостинга без FFI;
+  - явно выбираемые режимы: локальный `PHP FFI` (~150 строк поверх `libruspell.so`, закрывает удаление `ext-pspell` из PHP 8.4) и опциональный HTTP-клиент (после появления серверных маршрутов API);
   - **Контур 2 бенчмарка (PHP):** `ruspell` (FFI) vs `tigitz/php-spellchecker` (Hunspell CLI) vs `ext-enchant`.
 
 ### Этап 6 — `v0.7.0` (Волна 2 биндингов): C# / .NET (`NuGet`), Java / Kotlin (`Maven`) и Node/Bun native FFI
-Контур: **`[PUBLIC: ruspell]`** — выход в корпоративный бэкенд, ритейл и highload Node/Bun.
-- **#3 C# / .NET 8–10 (`NuGet`):** стандартный `[LibraryImport]` P/Invoke к `libruspell.dll/.so/.dylib` (совместимо с Native AOT, без C++/CLI) + бенчмарк против `WeCantSpell.Hunspell` и `SymSpell` (.NET).
-- **#4 Java / Kotlin (`Maven Central`):** стабильный Panama FFM API (`java.lang.foreign`, Java 22+/25 LTS) напрямую к `libruspell.so` без JNI + бенчмарк против `LanguageTool` (показывая 20–50× выигрыш по RAM) и `Lucene DirectSpellChecker`.
-- **Серверный Node.js / Bun / Deno native FFI (`ruspell-native` / автовыбор):** `bun:ffi` / `Deno.dlopen` / `koffi` поверх готовых бинарников `.so/.dylib/.dll` + сравнение с WASM-вариантом на батче 100k запросов.
+- **#3 C# / .NET 8–10 (`NuGet`):** `[LibraryImport]` P/Invoke (Native AOT) + замеры установки, старта, накладных расходов и качества против `WeCantSpell.Hunspell` и `SymSpell` (.NET).
+- **#4 Java / Kotlin (`Maven Central`):** Panama FFM (`java.lang.foreign`, Java 22+/25 LTS) + честные замеры установки, старта, фактического RAM и качества против `LanguageTool` и `Lucene DirectSpellChecker`.
+- **Серверный Node.js / Bun / Deno native FFI:** `bun:ffi` / `Deno.dlopen` / `koffi` + замер разницы против WASM.
 
 ### Этап 7 — `v0.8+` (Волна 3 по спросу) и `v1.0.0` (Заморозка контракта)
-- **#5 Rust (`crates.io`) и C/C++ (по реальному запросу):** `ruspell-sys` + safe-обёртка поверх `capi/libruspell.h`; тот же C-хедер открывает путь к UDF для **PostgreSQL / ClickHouse**.
-- **Поисковые движки (по спросу):** плагин-анализатор для **Elasticsearch / OpenSearch**.
-- **1С, Ruby, Swift, Dart (Flutter):** единый OpenAPI HTTP-клиент к `rulemma.ru/v1/*` или self-hosted Docker-контейнер (без распыления на нативные биндинги).
-- **`v1.0.0`:** боевая обкатка на реальных потоках поисковых запросов и текстов; заморозка `Go API`, `ABIVersion = 1`, `ModelSchemaVersion = 1`.
+- **Rust (`crates.io`) / C-UDF (PostgreSQL / ClickHouse) / Elasticsearch-OpenSearch плагин:** стартуют строго при появлении конкретного потребителя; 1С/Ruby/Swift/Dart — через OpenAPI HTTP-клиент / Docker.
+- **`v1.0.0`:** проверенное обновление движка и модели с предыдущего тега, тест обратной совместимости, наблюдение доли отменённых/ошибочных автоправок на живом потоке, проверенный откат модели; заморозка `Go API`, `ABIVersion = 1`, `ModelSchemaVersion = 1`.

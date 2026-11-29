@@ -13,6 +13,36 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_DIR = ROOT / "examples"
 
+EXPECTED_GO_OUTPUTS = {
+    "01_layout_fixer": [
+        "-> привет мир",
+        "-> Привет, мир!",
+        "-> пожалуйста, хорошо",
+        "-> я пошел в магазин",
+        "-> купить iphone",
+        "-> купить xiaomi bosch iphone",
+    ],
+    "02_zero_harm_guardrails": [
+        "-> купить макита и RTX-4070",
+        "-> кабель 256гб 12в https://rulemma.ru/tools/",
+        "-> XVII век ГОСТ Iа IIб",
+        "-> купить болгарка",
+        "repeat check: 1 issue(s)",
+    ],
+    "03_typo_correction_basics": [
+        "Corrected: Привет, хочу купить телефон и синхрофазотрон!",
+        '"kind": "typo"',
+        '"синхрофазотрон"',
+    ],
+    "04_load_model": [
+        "Model 2026.11.1:",
+        "-> привет, хочу купить телефон и кроссовки!",
+        "-> Нужен аккумулятор и монитор для RTX-4070",
+        "-> купить макита и болгарка по цене 15000 руб",
+        "-> вайбовые видосы про промпты и нейросети",
+    ],
+}
+
 
 class TestPublicExamples(unittest.TestCase):
     def test_go_examples_run(self) -> None:
@@ -36,6 +66,12 @@ class TestPublicExamples(unittest.TestCase):
                     f"go run ./examples/{d.name} failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
                 )
                 self.assertTrue(proc.stdout.strip(), f"{d.name} produced empty output")
+                for needle in EXPECTED_GO_OUTPUTS.get(d.name, []):
+                    self.assertIn(
+                        needle,
+                        proc.stdout,
+                        f"{d.name} stdout missing expected snippet {needle!r}:\n{proc.stdout}",
+                    )
 
     def test_python_examples_run_when_present(self) -> None:
         py_scripts = sorted(EXAMPLES_DIR.glob("[0-9][0-9]_*/main.py"))

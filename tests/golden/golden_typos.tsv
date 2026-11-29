@@ -1,0 +1,24 @@
+# input<TAB>expected<TAB>category
+# Opposing anti-typo check (common real typos MUST NOT be in valid_words and MUST be fixed)
+манитор	монитор	anti_typo_phonetic
+аккамулятор	аккумулятор	anti_typo_distant_long
+кросовки	кроссовки	anti_typo_double_letter
+телфон	телефон	anti_typo_omission
+карова	корова	anti_typo_phonetic
+телеыон	телефон	anti_typo_jcuken
+програма	программа	anti_typo_double_letter
+првиет	привет	anti_typo_transposition
+велоспед	велосипед	anti_typo_omission
+караввай	каравай	anti_typo_double_and_phonetic
+синхрафазатрон	синхрофазотрон	anti_typo_two_phonetic
+могозин	магазин	anti_typo_two_phonetic
+извените	извините	anti_typo_phonetic
+приветт	привет	anti_typo_extra_double
+молодеж	молодежь	anti_typo_soft_sign
+хороше	хорошо	anti_typo_sibilant_vowel
+каааак	как	anti_typo_expressive_repeat
+электросамакат	электросамокат	anti_typo_compound_modern
+# Mixed sentences preserving case, punctuation, and layout + typos together
+Првиет, хочу купить телеыон и кросовки!	Привет, хочу купить телефон и кроссовки!	sentence_mixed
+КУПИТЬ ТЕЛЕЫОН И МАНИТОР	КУПИТЬ ТЕЛЕФОН И МОНИТОР	sentence_all_caps
+ghbdtn, хочу купить аккамулятор и велоспед	привет, хочу купить аккумулятор и велосипед	sentence_layout_and_typo

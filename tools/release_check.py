@@ -2,14 +2,19 @@
 
 Zero external dependencies (Python stdlib only). Checks:
 1. Single-source version / ABI / model schema consistency across Go, Python (when present),
-   model/manifest.json (when present), README.md, and CHANGELOG.md.
-2. Model manifest checksums (SHA-256) when model/manifest.json is present.
-3. Synchronization of benchmarks/results.json and README.md / benchmarks/RESULTS.md (when present).
+   model/manifest.json, README.md, and CHANGELOG.md.
+2. Model manifest checksums (SHA-256) and entry counts.
+   In release mode (non -dev version or --strict), missing model/manifest.json or
+   missing benchmarks/results.json + benchmarks/RESULTS.md FAILS the check.
+3. Synchronization of benchmarks/results.json and README.md / benchmarks/RESULTS.md
+   plus mandatory Zero-Harm Broken Rate gate.
 4. Keep a Changelog structure (dated release header + comparison link for non-dev versions).
 5. Repository hygiene (no tracked binaries, private artifacts, or local absolute paths).
 """
 from __future__ import annotations
 
+import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -35,6 +40,18 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def count_tsv_entries(path: Path) -> int:
+    opener = gzip.open if path.suffix == ".gz" else open
+    cnt = 0
+    with opener(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            cnt += 1
+    return cnt
+
+
 def check_versions(errors: list[str]) -> tuple[str, int, int]:
     version_go = (ROOT / "version.go").read_text(encoding="utf-8")
     m_ver = re.search(r'Version\s*=\s*"([^"]+)"', version_go)
@@ -52,7 +69,6 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
     except ValueError as exc:
         errors.append(f"version.go: {exc}")
 
-    # Optional Python metadata sync (enabled once v0.3+ Python package exists)
     pyproject_path = ROOT / "pyproject.toml"
     if pyproject_path.exists():
         pyproject = pyproject_path.read_text(encoding="utf-8")
@@ -76,9 +92,11 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
     return go_ver, go_abi, go_schema
 
 
-def check_manifest(go_ver: str, go_schema: int, errors: list[str]) -> None:
+def check_manifest(go_ver: str, go_schema: int, require_artifacts: bool, errors: list[str]) -> None:
     manifest_path = ROOT / "model/manifest.json"
     if not manifest_path.exists():
+        if require_artifacts:
+            errors.append("model/manifest.json is REQUIRED for release / --strict mode")
         return
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -92,7 +110,9 @@ def check_manifest(go_ver: str, go_schema: int, errors: list[str]) -> None:
         )
 
     min_ver = str(manifest.get("engine_min_version", ""))
-    if min_ver and go_ver:
+    if not min_ver:
+        errors.append("model/manifest.json missing engine_min_version")
+    elif go_ver:
         try:
             if parse_semver(min_ver)[:3] > parse_semver(go_ver)[:3]:
                 errors.append(f"model/manifest.json engine_min_version={min_ver} > version.go={go_ver}")
@@ -100,22 +120,35 @@ def check_manifest(go_ver: str, go_schema: int, errors: list[str]) -> None:
             errors.append(f"model/manifest.json engine_min_version error: {exc}")
 
     files = manifest.get("files", {})
+    counts = manifest.get("counts", {})
     hashes = manifest.get("sha256", {})
+    if not files:
+        errors.append("model/manifest.json has empty 'files' map")
     for key, fname in files.items():
         p = manifest_path.parent / fname
         if not p.exists():
             errors.append(f"model/manifest.json missing file for '{key}': {fname}")
             continue
-        expected = hashes.get(fname)
-        actual = sha256_file(p)
-        if expected != actual:
-            errors.append(f"model/manifest.json sha256 mismatch for {fname}: expected {expected}, got {actual}")
+        expected_hash = hashes.get(fname)
+        actual_hash = sha256_file(p)
+        if expected_hash != actual_hash:
+            errors.append(f"model/manifest.json sha256 mismatch for {fname}: expected {expected_hash}, got {actual_hash}")
+        if key in counts:
+            actual_cnt = count_tsv_entries(p)
+            if counts[key] != actual_cnt:
+                errors.append(f"model/manifest.json count mismatch for '{key}': expected {counts[key]}, got {actual_cnt}")
 
 
-def check_benchmarks_sync(version: str, errors: list[str]) -> None:
+def check_benchmarks_sync(version: str, require_artifacts: bool, errors: list[str]) -> None:
     res_path = ROOT / "benchmarks/results.json"
+    results_md = ROOT / "benchmarks/RESULTS.md"
     if not res_path.exists():
+        if require_artifacts:
+            errors.append("benchmarks/results.json is REQUIRED for release / --strict mode")
         return
+    if require_artifacts and not results_md.exists():
+        errors.append("benchmarks/RESULTS.md is REQUIRED for release / --strict mode")
+
     try:
         data = json.loads(res_path.read_text(encoding="utf-8"))
     except Exception as exc:
@@ -123,17 +156,28 @@ def check_benchmarks_sync(version: str, errors: list[str]) -> None:
         return
 
     models = {m.get("key"): m for m in data.get("models", []) if isinstance(m, dict)}
-    ru = models.get("ruspell")
-    if ru and version and not version.endswith("-dev"):
+    ru = models.get("ruspell_safe") or models.get("ruspell")
+    if not ru:
+        errors.append("benchmarks/results.json missing 'ruspell_safe' or 'ruspell' entry")
+        return
+
+    if version and not version.endswith("-dev"):
         if version not in str(ru.get("model", "")):
             errors.append(
                 f"benchmarks/results.json model label {ru.get('model')!r} does not match version {version!r}"
             )
-        broken = ru.get("broken_rate_pct")
-        if isinstance(broken, (int, float)) and broken >= 0.5:
-            errors.append(f"Zero-Harm gate FAILED: broken_rate_pct={broken:.2f}% >= 0.50%")
 
-    results_md = ROOT / "benchmarks/RESULTS.md"
+    # Zero-Harm Gate enforcement on clean control / primary benchmarks
+    for metric_key in ("broken_rate_pct", "clean_broken_rate_pct"):
+        broken = ru.get(metric_key)
+        if isinstance(broken, (int, float)) and broken >= 0.5:
+            errors.append(f"Zero-Harm gate FAILED: {metric_key}={broken:.2f}% >= 0.50%")
+
+    if require_artifacts:
+        for req_field in ("ruspellru_f1", "multidomain_f1", "clean_broken_rate_pct"):
+            if req_field not in ru:
+                errors.append(f"benchmarks/results.json ruspell entry missing mandatory field {req_field!r}")
+
     if results_md.exists() and version and not version.endswith("-dev"):
         if version not in results_md.read_text(encoding="utf-8"):
             errors.append(f"benchmarks/RESULTS.md does not mention version {version}")
@@ -192,10 +236,19 @@ def check_repo_hygiene(errors: list[str]) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Pre-release consistency & open-source hygiene check for ruspell")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Require model/manifest.json and benchmarks/results.json even on -dev versions",
+    )
+    args = parser.parse_args()
+
     errors: list[str] = []
     version, abi, schema = check_versions(errors)
-    check_manifest(version, schema, errors)
-    check_benchmarks_sync(version, errors)
+    require_artifacts = args.strict or (bool(version) and not version.endswith("-dev"))
+    check_manifest(version, schema, require_artifacts, errors)
+    check_benchmarks_sync(version, require_artifacts, errors)
     check_changelog(version, errors)
     check_repo_hygiene(errors)
 
@@ -205,9 +258,10 @@ def main() -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
+    mode = "strict" if require_artifacts else "dev"
     print(
-        f"[release-check] OK: version={version}, abi={abi}, model_schema={schema}, "
-        "versions/manifest/CHANGELOG/hygiene verified"
+        f"[release-check] OK ({mode}): version={version}, abi={abi}, model_schema={schema}, "
+        "versions/manifest/benchmarks/CHANGELOG/hygiene verified"
     )
     return 0
 

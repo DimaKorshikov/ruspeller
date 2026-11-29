@@ -4,15 +4,20 @@ import "math"
 
 // Weighted edit costs for the Russian Noisy Channel error model P(typo | w).
 const (
-	costExact             = 0.0
-	costYoFold            = 0.15 // е <-> ё
-	costDoubleLetter      = 0.50 // нн <-> н, лл <-> л, сс <-> с ("програма", "караввай")
-	costTransposition     = 0.55 // adjacent swap ("првиет" <-> "привет")
-	costPhoneticSub       = 0.55 // Russian phonetic/orthographic confusion (о/а, е/и, д/т, б/п, ...)
-	costKeyboardSub       = 0.60 // adjacent ЙЦУКЕН key miss ("прмвет", "телеыон")
-	costInsertDelete      = 0.90 // general single-character insertion or deletion
-	costGenericSub        = 1.20 // distant unrelated letter substitution
-	costFirstLetterBias   = 0.15 // extra caution when altering the first rune (non-phonetic/non-keyboard)
+	costExact               = 0.0
+	costYoFold              = 0.15 // е <-> ё
+	costDoubleLetter        = 0.50 // нн <-> н, лл <-> л, сс <-> с ("програма", "караввай")
+	costSoftHardSign        = 0.55 // omitted/extra ь or ъ ("молодеж" -> "молодежь", "обявление")
+	costTransposition       = 0.55 // adjacent swap ("првиет" <-> "привет")
+	costPhoneticSub         = 0.55 // Russian phonetic/orthographic confusion (о/а, е/и, д/т, б/п, ...)
+	costKeyboardSub         = 0.60 // adjacent ЙЦУКЕН key miss ("прмвет", "телеыон")
+	costMidVowelSub         = 0.75 // secondary vowel confusion (о/е after sibilants: "хороше" -> "хорошо")
+	costInsert              = 0.85 // omitted letter insertion ("телфон" -> "телефон", "велоспед" -> "велосипед")
+	costDelete              = 0.95 // extra letter deletion inside word
+	costFirstLetterDel      = 1.30 // deleting non-doubled first letter ("вобщем"->"общем", "всмысле"->"смысле")
+	costTrailingNonDouble   = 1.15 // deleting non-doubled trailing letter ("еслиб"->"если", "проц"->"про")
+	costGenericSub          = 1.20 // distant unrelated letter substitution
+	costFirstLetterBias     = 0.25 // extra caution when replacing the first rune with an unrelated letter
 )
 
 // jcukenRows defines the physical Russian ЙЦУКЕН keyboard layout (row, col)
@@ -68,6 +73,8 @@ func isRussianPhoneticPair(a, b rune) bool {
 		return b == 'й' || b == 'ы' || b == 'е'
 	case 'с':
 		return b == 'ц'
+	case 'у':
+		return b == 'ю'
 	case 'ч':
 		return b == 'щ'
 	case 'ш':
@@ -97,6 +104,9 @@ func substitutionCost(a, b rune) float64 {
 	if kbd {
 		return costKeyboardSub
 	}
+	if (a == 'е' && b == 'о') || (a == 'о' && b == 'е') {
+		return costMidVowelSub
+	}
 	return costGenericSub
 }
 
@@ -112,10 +122,10 @@ func WeightedEditCost(a, b string) float64 {
 	rb := []rune(b)
 	na, nb := len(ra), len(rb)
 	if na == 0 {
-		return float64(nb) * costInsertDelete
+		return float64(nb) * costInsert
 	}
 	if nb == 0 {
-		return float64(na) * costInsertDelete
+		return float64(na) * costDelete
 	}
 
 	// Fast stack-friendly DP buffer for typical word lengths (<= 32 runes)
@@ -136,17 +146,25 @@ func WeightedEditCost(a, b string) float64 {
 		if j == 0 {
 			prev[0] = 0
 		} else {
-			c := costInsertDelete
+			c := costInsert
 			if j >= 2 && rb[j-1] == rb[j-2] {
 				c = costDoubleLetter
+			} else if rb[j-1] == 'ь' || rb[j-1] == 'ъ' {
+				c = costSoftHardSign
 			}
 			prev[j] = prev[j-1] + c
 		}
 	}
 
 	for i := 1; i <= na; i++ {
-		delInit := costInsertDelete
-		if i >= 2 && ra[i-1] == ra[i-2] {
+		delInit := costDelete
+		if i == 1 {
+			if na >= 2 && ra[0] == ra[1] {
+				delInit = costDoubleLetter
+			} else {
+				delInit = costFirstLetterDel
+			}
+		} else if i >= 2 && ra[i-1] == ra[i-2] {
 			delInit = costDoubleLetter
 		}
 		cur[0] = prev[0] + delInit
@@ -157,13 +175,24 @@ func WeightedEditCost(a, b string) float64 {
 				subC += costFirstLetterBias
 			}
 
-			delC := costInsertDelete
-			if (i >= 2 && ra[i-1] == ra[i-2]) || (i < na && ra[i-1] == ra[i]) {
+			delC := costDelete
+			isDoubleDel := (i >= 2 && ra[i-1] == ra[i-2]) || (i < na && ra[i-1] == ra[i])
+			if isDoubleDel {
 				delC = costDoubleLetter
+			} else if ra[i-1] == 'ь' || ra[i-1] == 'ъ' {
+				delC = costSoftHardSign
+			} else if i == 1 {
+				delC = costFirstLetterDel
+			} else if i == na && j == nb {
+				delC = costTrailingNonDouble
 			}
-			insC := costInsertDelete
-			if (j >= 2 && rb[j-1] == rb[j-2]) || (j < nb && rb[j-1] == rb[j]) {
+
+			insC := costInsert
+			isDoubleIns := (j >= 2 && rb[j-1] == rb[j-2]) || (j < nb && rb[j-1] == rb[j])
+			if isDoubleIns {
 				insC = costDoubleLetter
+			} else if rb[j-1] == 'ь' || rb[j-1] == 'ъ' {
+				insC = costSoftHardSign
 			}
 
 			best := prev[j-1] + subC

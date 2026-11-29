@@ -1,0 +1,19 @@
+# input<TAB>expected<TAB>category
+# Clean classical & rare OpenCorpora inflected forms (must NEVER break!)
+в карандашах и календарику	в карандашах и календарику	rare_opencorpora
+она доделала работу безупречнее всех	она доделала работу безупречнее всех	rare_opencorpora
+он тормошит сладостный и обвивая	он тормошит сладостный и обвивая	rare_opencorpora
+в нерабочем состоянии кликами	в нерабочем состоянии кликами	rare_opencorpora
+# Living modern Russian 2018-2026 & CLDR SI/IT units
+вайбовые видосы про промпты и нейросети	вайбовые видосы про промпты и нейросети	modern_ru_2026
+селлер на маркетплейсе с кэшбэком	селлер на маркетплейсе с кэшбэком	modern_ru_2026
+деплоить пайплайн и комьюнити стримеров	деплоить пайплайн и комьюнити стримеров	modern_ru_2026
+512 килобайт 16 мегабайт 4 гигагерц 2 терабайта	512 килобайт 16 мегабайт 4 гигагерц 2 терабайта	cldr_si_units
+купить электросамокат и видеокарту для смартфона	купить электросамокат и видеокарту для смартфона	ecommerce_clean
+# Zero-Harm: mid-sentence proper nouns, short acronyms, mixed case, brands, SKUs, URLs
+встретился с Сашкой и Кантор в РГБ	встретился с Сашкой и Кантор в РГБ	proper_nouns_and_acronym
+я опереЖУ всех на дистанции	я опереЖУ всех на дистанции	mixed_internal_case
+купить xiaomi bosch iphone и RTX-4070	купить xiaomi bosch iphone и RTX-4070	brands_and_sku
+проверка сайта Nettrader. и Google, Yandex.	проверка сайта Nettrader. и Google, Yandex.	latin_trailing_punct
+кабель 256гб 12в https://rulemma.ru/tools/	кабель 256гб 12в https://rulemma.ru/tools/	units_and_url
+XVII век ГОСТ Iа IIб и #хэштег @username	XVII век ГОСТ Iа IIб и #хэштег @username	roman_and_tags

@@ -13,114 +13,184 @@ import (
 )
 
 const (
-	symSpellMaxEdit    = 2
-	symSpellPrefixLen  = 7
-	symSpellMaxBucket  = 24 // top-N highest-frequency words retained per delete bucket
+	symSpellMaxEdit         = 2
+	symSpellPrefixLen       = 7
+	symSpellMaxBucket       = 16  // top-N highest-frequency words retained per delete bucket (D >= 1)
+	symSpellMaxPrefixBucket = 128 // higher cap for exact 7-rune prefix (D == 0): covers long Russian prefixes like "электро-"
 )
 
-// unigramModel holds the immutable pointer-free valid-word table, unigram frequencies,
-// and prefix SymSpell delete-index.
+// unigramModel holds the immutable pointer-free unigram table, prefix SymSpell
+// delete-index, and 48-bit radix valid-word set (for millions of protected forms).
 type unigramModel struct {
 	words      *compactWordTable
 	deletes    *compactDeleteIndex
+	validSet   *compactValidSet
 	unigramCnt int
 	maxFreq    uint32
 }
 
-// buildUnigramModel constructs a compact flat-arena SymSpell index from word->freq entries
-// and optional valid-only words (freq == 0, used for Zero-Harm protection without polluting typo candidates).
-func buildUnigramModel(unigrams map[string]uint32, validOnly []string) *unigramModel {
-	totalExpected := len(unigrams) + len(validOnly)
-	words := newCompactWordTable(totalExpected)
+func (m *unigramModel) isValid(norm string) bool {
+	if m == nil || norm == "" {
+		return false
+	}
+	if m.words != nil {
+		if id, _, ok := m.words.lookup(norm); ok && id != 0 {
+			return true
+		}
+	}
+	return m.validSet != nil && m.validSet.contains(norm)
+}
 
-	// Insert frequency-weighted unigrams first and keep track of their IDs
-	type wf struct {
-		id   uint32
+func (m *unigramModel) totalValidCount() int {
+	if m == nil {
+		return 0
+	}
+	return m.words.Len() + m.validSet.Len()
+}
+
+// buildUnigramModel constructs a deterministic, GC-pointer-free flat-arena SymSpell index
+// from word->freq entries and optional valid-only words (used for Zero-Harm protection
+// without polluting typo candidates).
+func buildUnigramModel(unigrams map[string]uint32, validOnly []string) *unigramModel {
+	var validSet *compactValidSet
+	if len(validOnly) > 0 {
+		// Exclude words already in unigrams so Stats().ValidWords stays exact
+		filtered := make([]string, 0, len(validOnly))
+		seen := make(map[string]struct{}, len(validOnly))
+		for _, raw := range validOnly {
+			norm := normalizeKey(raw)
+			if norm == "" || len(norm) > 255 {
+				continue
+			}
+			if _, dup := seen[norm]; dup {
+				continue
+			}
+			if _, inUni := unigrams[norm]; inUni {
+				continue
+			}
+			seen[norm] = struct{}{}
+			filtered = append(filtered, norm)
+		}
+		validSet = buildValidSetFromWords(filtered)
+	}
+	return buildUnigramModelWithValidSet(unigrams, validSet)
+}
+
+// buildUnigramModelWithValidSet builds the unigram & SymSpell arenas while attaching
+// an existing immutable pointer-free compactValidSet in O(1).
+func buildUnigramModelWithValidSet(unigrams map[string]uint32, validSet *compactValidSet) *unigramModel {
+	type rawEntry struct {
+		word string
 		freq uint32
 	}
-	indexed := make([]wf, 0, len(unigrams))
-	var maxFreq uint32
+
+	// Normalize, filter, and deduplicate unigrams first so wordID assignment is 100% deterministic.
+	dedup := make(map[string]uint32, len(unigrams))
 	for raw, freq := range unigrams {
 		norm := normalizeKey(raw)
-		if !isPureCyrillicWord(norm) || strings.ContainsRune(norm, '-') {
+		if !isPureCyrillicWord(norm) || strings.ContainsRune(norm, '-') || len(norm) > 255 {
 			continue
 		}
 		if freq == 0 {
 			freq = 1
 		}
-		id := words.upsert(norm, freq)
-		if id != 0 {
-			indexed = append(indexed, wf{id: id, freq: freq})
-			if freq > maxFreq {
-				maxFreq = freq
-			}
+		if prev := dedup[norm]; freq > prev {
+			dedup[norm] = freq
 		}
 	}
 
-	// Insert valid-only words (freq=0) for Zero-Harm protection
-	for _, raw := range validOnly {
-		norm := normalizeKey(raw)
-		if norm == "" || len(norm) > 255 {
-			continue
+	sortedUnigrams := make([]rawEntry, 0, len(dedup))
+	var maxFreq uint32
+	for w, f := range dedup {
+		sortedUnigrams = append(sortedUnigrams, rawEntry{word: w, freq: f})
+		if f > maxFreq {
+			maxFreq = f
 		}
-		words.upsert(norm, 0)
+	}
+	// Deterministic order: frequency DESC, then lexicographical word ASC.
+	sort.Slice(sortedUnigrams, func(i, j int) bool {
+		if sortedUnigrams[i].freq != sortedUnigrams[j].freq {
+			return sortedUnigrams[i].freq > sortedUnigrams[j].freq
+		}
+		return sortedUnigrams[i].word < sortedUnigrams[j].word
+	})
+
+	words := newCompactWordTable(len(sortedUnigrams))
+	indexedIDs := make([]uint32, 0, len(sortedUnigrams))
+	for _, item := range sortedUnigrams {
+		if id := words.upsert(item.word, item.freq); id != 0 {
+			indexedIDs = append(indexedIDs, id)
+		}
 	}
 	words.freeze()
 
-	// Sort unigrams by descending frequency so each delete bucket naturally keeps
-	// the highest-frequency Russian candidates when capped at symSpellMaxBucket.
-	sort.Slice(indexed, func(i, j int) bool {
-		if indexed[i].freq != indexed[j].freq {
-			return indexed[i].freq > indexed[j].freq
-		}
-		return indexed[i].id < indexed[j].id
-	})
+	// Free temporary maps before building delete buckets to reduce peak RSS.
+	dedup = nil
+	sortedUnigrams = nil
 
-	// Build temporary hash -> []wordID map, then pack into a single GC-free flat slice
-	tempBuckets := make(map[uint64][]uint32, len(indexed)*8)
+	// First pass: count unique keys and bucket sizes (higher cap for exact prefix hs[0])
+	type bucketHead struct {
+		count uint16
+		cap   uint16
+		last  uint32 // last inserted wordID (for fast O(1) dedup within the same word)
+	}
+	counts := make(map[uint64]bucketHead, len(indexedIDs)*6)
 	var scratch []rune
-	var delHashes []uint64
-	for _, item := range indexed {
-		w := words.wordString(item.id)
-		rCount := utf8.RuneCountInString(w)
-		if rCount < 3 {
+	var delHashes [40]uint64
+	totalPostings := 0
+
+	for _, id := range indexedIDs {
+		w := words.wordString(id)
+		if utf8.RuneCountInString(w) < 3 {
 			continue
 		}
-		delHashes = collectPrefixDeleteHashes(w, symSpellMaxEdit, symSpellPrefixLen, &scratch, delHashes[:0])
-		for _, h := range delHashes {
-			lst := tempBuckets[h]
-			if len(lst) >= symSpellMaxBucket {
+		hs := collectPrefixDeleteHashes(w, symSpellMaxEdit, symSpellPrefixLen, &scratch, delHashes[:0])
+		for hi, h := range hs {
+			bh := counts[h]
+			lim := uint16(symSpellMaxBucket)
+			if hi == 0 {
+				lim = symSpellMaxPrefixBucket
+			}
+			if lim > bh.cap {
+				bh.cap = lim
+			}
+			if bh.count >= bh.cap || bh.last == id {
+				counts[h] = bh
 				continue
 			}
-			// Deduplicate same wordID within one delete key
-			if len(lst) > 0 && lst[len(lst)-1] == item.id {
-				continue
-			}
-			tempBuckets[h] = append(lst, item.id)
+			bh.count++
+			bh.last = id
+			counts[h] = bh
+			totalPostings++
 		}
 	}
 
-	// Pack tempBuckets into pointer-free compactDeleteIndex + Bloom filter
-	nKeys := len(tempBuckets)
-	totalPostings := 0
-	for _, lst := range tempBuckets {
-		totalPostings += len(lst)
-	}
-
+	nKeys := len(counts)
 	bucketCap := nKeys*10/7 + 16
 	if bucketCap < 32 {
 		bucketCap = 32
 	}
 	bloom := newBloomFilter(nKeys)
 	buckets := make([]deleteBucket, bucketCap)
-	postings := make([]uint32, 0, totalPostings)
+	postings := make([]uint32, totalPostings)
 	nBuckets := uint32(bucketCap)
 
-	for h, lst := range tempBuckets {
+	// Sort keys for deterministic bucket placement
+	sortedKeys := make([]uint64, 0, nKeys)
+	for h := range counts {
+		sortedKeys = append(sortedKeys, h)
+	}
+	sort.Slice(sortedKeys, func(i, j int) bool { return sortedKeys[i] < sortedKeys[j] })
+
+	// Second pass: write wordIDs directly into flat postings slice (ZERO intermediate []uint32 slices!)
+	// Record exact per-bucket allocated limit using next bucket offset or postings cap via bucketCapMap?
+	// Even simpler: pre-store each bucket's allocated count in a temporary []uint16 (zero map overhead).
+	bucketLimit := make([]uint16, bucketCap)
+	var writeOff uint32
+	for _, h := range sortedKeys {
 		nz := nonZeroHash(h)
+		cnt := counts[h].count
 		bloom.addHash(nz)
-		off := uint32(len(postings))
-		postings = append(postings, lst...)
 
 		idx := fastRange(uint32(nz^(nz>>32)), nBuckets)
 		for buckets[idx].keyHash != 0 {
@@ -131,15 +201,48 @@ func buildUnigramModel(unigrams map[string]uint32, validOnly []string) *unigramM
 		}
 		buckets[idx] = deleteBucket{
 			keyHash: nz,
-			postOff: off,
-			postLen: uint16(len(lst)),
+			postOff: writeOff,
+			postLen: 0, // filled in pass 2 up to bucketLimit[idx]
+		}
+		bucketLimit[idx] = cnt
+		writeOff += uint32(cnt)
+	}
+	counts = nil
+	sortedKeys = nil
+
+	for _, id := range indexedIDs {
+		w := words.wordString(id)
+		if utf8.RuneCountInString(w) < 3 {
+			continue
+		}
+		hs := collectPrefixDeleteHashes(w, symSpellMaxEdit, symSpellPrefixLen, &scratch, delHashes[:0])
+		for _, h := range hs {
+			nz := nonZeroHash(h)
+			idx := fastRange(uint32(nz^(nz>>32)), nBuckets)
+			for buckets[idx].keyHash != nz {
+				idx++
+				if idx == nBuckets {
+					idx = 0
+				}
+			}
+			b := &buckets[idx]
+			if b.postLen >= bucketLimit[idx] {
+				continue
+			}
+			if b.postLen > 0 && postings[b.postOff+uint32(b.postLen)-1] == id {
+				continue
+			}
+			postings[b.postOff+uint32(b.postLen)] = id
+			b.postLen++
 		}
 	}
+	bucketLimit = nil
 
 	return &unigramModel{
 		words:      words,
 		deletes:    &compactDeleteIndex{bloom: bloom, buckets: buckets, postings: postings, keys: nKeys},
-		unigramCnt: len(indexed),
+		validSet:   validSet,
+		unigramCnt: len(indexedIDs),
 		maxFreq:    maxFreq,
 	}
 }
@@ -206,25 +309,37 @@ func collectPrefixDeleteHashes(word string, maxEdit, prefixLen int, rBuf *[]rune
 }
 
 // suggestTypo queries the flat-arena SymSpell index and ranks candidates via Noisy Channel:
-//   score(w) = log10(freq(w) + 1) - lambda * WeightedEditCost(query, w)
-// Returns nil if no candidate passes the Zero-Harm confidence threshold.
-func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, float64) {
+//
+//	score(w) = log10(freq(w) + 1) - lambda * WeightedEditCost(query, w)
+//
+// Returns (candidates, confidence, tied). Known valid words are always preserved in v0.1
+// (unigram-only mode) regardless of profile. Confidence is computed before MaxCandidates
+// truncation so output limits never alter scoring decisions.
+func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, float64, bool) {
 	if m == nil || m.words == nil || m.deletes == nil || m.unigramCnt == 0 {
-		return nil, 0
+		return nil, 0, false
 	}
 	q := normalizeKey(word)
 	if !isPureCyrillicWord(q) || strings.ContainsRune(q, '-') {
-		return nil, 0
+		return nil, 0, false
 	}
 	qRunes := []rune(q)
 	qLen := len(qRunes)
 	if qLen < 3 {
-		return nil, 0
+		return nil, 0, false
 	}
 
-	// Known valid word in ProfileSafe -> never touch
-	if id, _, ok := m.words.lookup(q); ok && id != 0 && opts.Profile == ProfileSafe {
-		return nil, 0
+	// Known valid word (in unigrams OR 3M+ validSet): never alter without a contextual LM.
+	if m.isValid(q) {
+		return nil, 0, false
+	}
+
+	// Fast expressive repeat-letter collapse ("каааак" -> "как", "привееет" -> "привет").
+	// Only fires when 3+ identical consecutive runes appear AND the collapsed word is in unigrams.
+	if hasTripleRun(qRunes) {
+		if cands, conf, tied := m.suggestCollapsedRepeats(qRunes, opts); len(cands) > 0 {
+			return cands, conf, tied
+		}
 	}
 
 	// Zero-Harm edit budget: short words (3..4 runes) allow at most raw edit distance 1
@@ -237,7 +352,6 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 	var delHashes [40]uint64
 	hashes := collectPrefixDeleteHashes(q, maxRawEdit, symSpellPrefixLen, &scratch, delHashes[:0])
 
-	// Collect unique candidate wordIDs
 	seen := make(map[uint32]struct{}, 32)
 	var cands []Candidate
 
@@ -246,16 +360,34 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 		lambda = 3.2
 	}
 
-	maxCost := 1.25
-	if qLen == 3 {
-		maxCost = 0.70
-	} else if qLen == 4 {
-		maxCost = 0.95
-	} else if maxRawEdit == 2 {
-		if opts.Profile == ProfileBalanced {
-			maxCost = 1.95
-		} else {
-			maxCost = 1.80
+	// Length-scaled Zero-Harm cost budgets for rawD=1 vs rawD=2:
+	// Short words tolerate only high-probability phonetic/keyboard/double edits;
+	// longer words (>= 7 runes) allow 1 distant substitution ("аккамулятор"->"аккумулятор")
+	// and 2 low-cost edits ("синхрафазатрон" cost 1.10, "караввай" cost 1.05).
+	var maxCostD1, maxCostD2 float64
+	if opts.Profile == ProfileBalanced {
+		switch {
+		case qLen == 3:
+			maxCostD1, maxCostD2 = 0.70, 0.70
+		case qLen == 4:
+			maxCostD1, maxCostD2 = 0.95, 0.95
+		case qLen == 5:
+			maxCostD1, maxCostD2 = 1.15, 1.15
+		default:
+			maxCostD1, maxCostD2 = 1.35, 1.45
+		}
+	} else {
+		switch {
+		case qLen == 3:
+			maxCostD1, maxCostD2 = 0.65, 0.65
+		case qLen == 4:
+			maxCostD1, maxCostD2 = 0.85, 0.85
+		case qLen == 5:
+			maxCostD1, maxCostD2 = 1.00, 1.00
+		case qLen == 6:
+			maxCostD1, maxCostD2 = 1.10, 1.15
+		default:
+			maxCostD1, maxCostD2 = 1.25, 1.25
 		}
 	}
 
@@ -276,12 +408,15 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 				continue
 			}
 			cost := WeightedEditCost(q, candWord)
-			if cost > maxCost {
+			costLimit := maxCostD1
+			if rawD >= 2 {
+				costLimit = maxCostD2
+			}
+			if cost > costLimit {
 				continue
 			}
 			freq := m.words.freq(id)
-			// Short 3-4 letter words require stronger frequency support in ProfileSafe
-			if opts.Profile == ProfileSafe && qLen == 3 && m.maxFreq >= 100 && freq < 5 {
+			if opts.Profile == ProfileSafe && qLen == 3 && m.maxFreq >= 100 && freq < 10 {
 				continue
 			}
 			score := math.Log10(float64(freq)+1.0) - lambda*cost
@@ -295,9 +430,10 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 	}
 
 	if len(cands) == 0 {
-		return nil, 0
+		return nil, 0, false
 	}
 
+	// Full deterministic ordering: Score DESC -> Cost ASC -> Freq DESC -> Word ASC
 	sort.Slice(cands, func(i, j int) bool {
 		if cands[i].Score != cands[j].Score {
 			return cands[i].Score > cands[j].Score
@@ -305,20 +441,25 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 		if cands[i].Cost != cands[j].Cost {
 			return cands[i].Cost < cands[j].Cost
 		}
-		return cands[i].Freq > cands[j].Freq
+		if cands[i].Freq != cands[j].Freq {
+			return cands[i].Freq > cands[j].Freq
+		}
+		return cands[i].Word < cands[j].Word
 	})
 
-	limit := opts.maxCandidates()
-	if len(cands) > limit {
-		cands = cands[:limit]
-	}
-
-	// Compute normalized confidence in [0.50 .. 0.99]
+	// Compute confidence and tie status BEFORE applying MaxCandidates truncation!
 	top := cands[0]
+	tied := len(cands) > 1 &&
+		top.Score == cands[1].Score &&
+		top.Cost == cands[1].Cost &&
+		top.Freq == cands[1].Freq
+
 	conf := 0.96 - 0.18*top.Cost
 	if len(cands) > 1 {
 		margin := top.Score - cands[1].Score
-		if margin < 0.35 {
+		if tied {
+			conf = 0.50
+		} else if margin < 0.35 {
 			conf -= 0.08
 		} else if margin > 1.2 {
 			conf += 0.03
@@ -330,18 +471,89 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 	if conf < 0.50 {
 		conf = 0.50
 	}
-	return cands, math.Round(conf*100) / 100
+
+	limit := opts.maxCandidates()
+	if len(cands) > limit {
+		cands = cands[:limit]
+	}
+
+	return cands, math.Round(conf*100) / 100, tied
+}
+
+func hasTripleRun(rs []rune) bool {
+	for i := 2; i < len(rs); i++ {
+		if rs[i] == rs[i-1] && rs[i] == rs[i-2] {
+			return true
+		}
+	}
+	return false
+}
+
+func squeezeRuns(rs []rune, maxRun int) string {
+	out := make([]rune, 0, len(rs))
+	run := 0
+	var prev rune
+	for _, r := range rs {
+		if r == prev {
+			run++
+			if run <= maxRun {
+				out = append(out, r)
+			}
+		} else {
+			prev = r
+			run = 1
+			out = append(out, r)
+		}
+	}
+	return string(out)
+}
+
+func (m *unigramModel) suggestCollapsedRepeats(qRunes []rune, opts Options) ([]Candidate, float64, bool) {
+	c1 := squeezeRuns(qRunes, 1)
+	c2 := squeezeRuns(qRunes, 2)
+	var cands []Candidate
+	seen := make(map[string]struct{}, 2)
+	for _, cand := range []string{c2, c1} {
+		if _, dup := seen[cand]; dup {
+			continue
+		}
+		seen[cand] = struct{}{}
+		if id, freq, ok := m.words.lookup(cand); ok && id != 0 && freq > 0 {
+			score := math.Log10(float64(freq)+1.0) - 1.5
+			cands = append(cands, Candidate{
+				Word:  cand,
+				Cost:  0.45,
+				Score: math.Round(score*1000) / 1000,
+				Freq:  freq,
+			})
+		}
+	}
+	if len(cands) == 0 {
+		return nil, 0, false
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].Freq != cands[j].Freq {
+			return cands[i].Freq > cands[j].Freq
+		}
+		return cands[i].Word < cands[j].Word
+	})
+	limit := opts.maxCandidates()
+	if len(cands) > limit {
+		cands = cands[:limit]
+	}
+	return cands, 0.92, false
 }
 
 // parseUnigramsTSV parses a plain or gzipped TSV of "word<TAB>freq" (or single-column word list).
-func parseUnigramsTSV(data []byte) (map[string]uint32, error) {
+func parseUnigramsTSV(data []byte) (map[string]uint32, int, error) {
 	r, closer, err := maybeGunzip(data)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer closer()
 
 	out := make(map[string]uint32, 4096)
+	rawLines := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -354,6 +566,7 @@ func parseUnigramsTSV(data []byte) (map[string]uint32, error) {
 		if word == "" {
 			continue
 		}
+		rawLines++
 		var freq uint32 = 1
 		if hasTab {
 			if fStr, _, _ := strings.Cut(strings.TrimSpace(rest), "\t"); fStr != "" {
@@ -367,7 +580,7 @@ func parseUnigramsTSV(data []byte) (map[string]uint32, error) {
 			out[norm] = freq
 		}
 	}
-	return out, sc.Err()
+	return out, rawLines, sc.Err()
 }
 
 // parseWordList parses a plain or gzipped line- or TSV-formatted list (uses column 0).
