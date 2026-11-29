@@ -27,7 +27,7 @@
   - журнально-акварельная обложка `assets/cover.jpg` и Light/Dark SVG-графики `assets/{benchmark,pipeline}-{light,dark}.svg`.
 - **Тесты, примеры, Colab-тетрадка и GitHub-инфраструктура:**
   - золотые наборы `tests/golden/{golden_layout,golden_guardrails,golden_typos,golden_zero_harm}.tsv` и тест модели `TestBundledModelGate`;
-  - 4 проверяемых Go-примера `examples/01..04` и Google Colab тетрадка `examples/notebooks/01_ruspell_gate1_zero_harm.ipynb` (проверяются в CI через `tests/test_examples.py`);
+  - 4 проверяемых Go-примера `examples/01..04` и Google Colab тетрадка `examples/notebooks/01_spellcheck_and_benchmarks.ipynb` (проверяются в CI через `tests/test_examples.py`);
   - `tools/release_check.py --strict`, `CONTRIBUTING.md`, шаблоны `.github/ISSUE_TEMPLATE/` (включая форму для Zero-Harm `false_positive`), `.github/PULL_REQUEST_TEMPLATE.md` и GitHub Actions CI.
 - **Исследования и дорожная карта:** `ROADMAP.md`, `docs/research/2026-11-29-landscape-and-architecture.md` и `docs/research/2026-11-29-cross-language-competitors-and-bindings.md`.
 
@@ -36,5 +36,5 @@
 - **Склейки и контекстные омофоны отложены в `v0.2.0`:** униграммный движок намеренно не меняет уже валидные слова (`не`/`ни`) и ещё не разделяет слитные фразы (`вообщем` → `в общем`, `ктото` → `кто-то`, `купитьтелефон` → `купить телефон`). Из-за этого на `RUSpellRU test` Precision равен `64.7%` (при очень низком `Broken Rate = 0.21%` на чистых словах).
 - **Приватные списки брендов строго вне репозитория:** открытый `ruspell` содержит только базовую защиту международных брендов, фонотактику и `TitleCase`/аббревиатурные правила; отраслевые списки подключаются извне через zero-copy `WithWhitelist` / `WithOverrides`.
 
-[Unreleased]: https://github.com/DimaKorshikov/ruspell/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/DimaKorshikov/ruspell/releases/tag/v0.1.0
+[Unreleased]: https://github.com/DimaKorshikov/ruspeller/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/DimaKorshikov/ruspeller/releases/tag/v0.1.0

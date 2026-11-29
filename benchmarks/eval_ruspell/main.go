@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/DimaKorshikov/ruspell"
+	"github.com/DimaKorshikov/ruspeller"
 )
 
 type evalOutput struct {

@@ -112,7 +112,7 @@ class TestPublicExamples(unittest.TestCase):
                 first = cells[0]
                 self.assertEqual(first.get("cell_type"), "markdown")
                 first_src = "".join(first.get("source", []))
-                self.assertIn("colab.research.google.com/github/DimaKorshikov/ruspell/", first_src)
+                self.assertIn("colab.research.google.com/github/DimaKorshikov/ruspeller/", first_src)
 
                 code_cells = 0
                 for idx, cell in enumerate(cells):

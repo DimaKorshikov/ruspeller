@@ -4,5 +4,5 @@ contact_links:
     url: https://rulemma.ru/
     about: Документация, новости и браузерные инструменты экосистемы rulemma
   - name: Дорожная карта ruspell
-    url: https://github.com/DimaKorshikov/ruspell/blob/main/ROADMAP.md
+    url: https://github.com/DimaKorshikov/ruspeller/blob/main/ROADMAP.md
     about: Этапы v0.1.0 → v1.0.0, Gate-критерии и план многоязычных биндингов

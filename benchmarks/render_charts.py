@@ -212,7 +212,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
         "<title>Архитектура конвейера ruspell: Zero-Harm защита, раскладка EN↔RU, байтовая арена SymSpell и Noisy Channel</title>",
         f'<rect width="{W}" height="{H}" rx="14" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
         f'<text x="28" y="34" font-family="{FONT}" font-size="17.5" font-weight="700" fill="{t["ink"]}">Архитектура конвейера ruspell</text>',
-        f'<text x="28" y="58" font-family="{FONT}" font-size="11.5" fill="{t["muted"]}">Precision-first корректор опечаток и раскладки на чистом Go (stdlib) с 3-слойной открытой моделью</text>',
+        f'<text x="28" y="58" font-family="{FONT}" font-size="11.5" fill="{t["muted"]}">Корректор опечаток и раскладки по принципу «не навреди» на чистом Go (stdlib) с трёхслойной моделью</text>',
         f'<rect data-pill="1" x="720" y="15" width="216" height="26" rx="13" fill="{t["blue_soft"]}" stroke="{t["blue"]}" stroke-opacity="0.35"/>',
         f'<text x="828" y="32" text-anchor="middle" font-family="{FONT}" font-size="11.5" font-weight="700" fill="{t["blue"]}">0 зависимостей · 0 GC pointers</text>',
     ]
@@ -227,8 +227,8 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
 
     stages = [
         (
-            "01 · ZERO-HARM",
-            "Защитный контур",
+            "01 · ЗАЩИТА СЛОВ",
+            "Защитный слой",
             t["green"],
             t["green_soft"],
             [
@@ -306,7 +306,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
             t["accent"],
         ),
         (
-            "Zero-Harm контроль (Safe)",
+            "Защита чистых слов (Safe)",
             f"Broken {ru['ruspellru']['broken_rate_pct']:.2f}% · Раскладка {layout['clean_broken_pct']:.2f}% ({fmt_int(layout['clean_sentences'])} стр.)",
             t["green"],
         ),

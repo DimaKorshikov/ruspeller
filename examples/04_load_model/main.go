@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/DimaKorshikov/ruspell"
+	"github.com/DimaKorshikov/ruspeller"
 )
 
 func main() {

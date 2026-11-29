@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/DimaKorshikov/ruspell"
+	"github.com/DimaKorshikov/ruspeller"
 )
 
 func main() {

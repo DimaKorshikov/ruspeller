@@ -525,7 +525,7 @@ def render_results_md(report: dict) -> str:
         f"> **Дата замера:** {report['date']} · **Среда:** `{env['cpu']}`, `{env['os']}`, Go `{env['go_version']}`, Python `{env['python_version']}` (`GOMAXPROCS=1` для однопоточного Go)",
         f"> **Модель `ruspell`:** `model_version={env['model_version']}`, `unigrams={fmt_int(env['unigrams'])}`, `valid_words={fmt_int(env['valid_words'])}`, `disk={env['disk_mb']:.2f} МБ`, `HeapAlloc={env['heap_alloc_mb']:.1f} МБ` (`{fmt_int(env['heap_objects'])}` объектов), `RSS после загрузки={env['load_rss_mb']:.1f} МБ`, `пик RSS={env['peak_rss_mb']:.1f} МБ`, `старт={env['load_ms']:.0f} мс`",
         "",
-        "## 1. Сводная таблица — Контур 1 (единый пословный оценщик, изолированные подпроцессы)",
+        "## 1. Сводная таблица (единый пословный оценщик, изолированные подпроцессы)",
         "",
         f"Методика: пословная оценка `Precision / Recall / F1` (регистр и `ё→е` свёрнуты, пунктуация не штрафуется), с отдельным учётом **`Broken Rate`** (доля испорченных изначально правильных слов) и `wrong_fix` (неверная замена на опечатке). Проверено пересечение наборов: **`{ov['ruspellgold_in_multidomain']}/{ov['ruspellgold_total']}` (`{ov['overlap_pct']:.1f}%`)** пар `RuSpellGold` входят в `MultidomainGold`, поэтому `RuSpellGold` показан отдельно как исторический 5-доменный срез и **не усредняется** с `MultidomainGold`.",
         "",

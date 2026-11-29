@@ -1,3 +1,3 @@
-module github.com/DimaKorshikov/ruspell
+module github.com/DimaKorshikov/ruspeller
 
 go 1.23
