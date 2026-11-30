@@ -268,6 +268,32 @@ def check_benchmarks_sync(version: str, require_artifacts: bool, errors: list[st
             if lb_pct >= 0.2:
                 errors.append(f"FixLayout Zero-Harm gate FAILED: {lb_pct:.3f}% >= 0.20%")
 
+    # Separate Full Fix (Safe) clean-text gate (< 0.50% on >= 1,500 clean sentences) from raw counters
+    fc_safe = (data.get("fix_clean_benchmark") or {}).get("safe")
+    if not isinstance(fc_safe, dict):
+        errors.append("benchmarks/results.json missing fix_clean_benchmark.safe")
+    else:
+        fc_sent = fc_safe.get("sentences", 0)
+        fc_words = fc_safe.get("clean_words", 0)
+        fc_broken = fc_safe.get("broken_clean", -1)
+        if (
+            not isinstance(fc_sent, int)
+            or fc_sent < 1500
+            or not isinstance(fc_words, int)
+            or fc_words < 1500
+            or not isinstance(fc_broken, int)
+            or fc_broken < 0
+            or fc_broken > fc_words
+        ):
+            errors.append(f"fix_clean_benchmark.safe invalid raw counters: {fc_broken}/{fc_words} ({fc_sent} sent)")
+        else:
+            fc_pct = 100.0 * fc_broken / fc_words
+            stored_fc_pct = fc_safe.get("broken_rate_pct")
+            if not isinstance(stored_fc_pct, (int, float)) or abs(fc_pct - float(stored_fc_pct)) > 0.05:
+                errors.append(f"fix_clean_benchmark.safe stored broken_rate_pct={stored_fc_pct!r} disagrees with {fc_pct:.3f}%")
+            if fc_pct >= 0.5:
+                errors.append(f"Full Fix (Safe) clean-text Zero-Harm gate FAILED: {fc_pct:.3f}% >= 0.50%")
+
     # Version-aware quality criteria (never silently ignore Precision < 70%)
     maj, minor = 0, 1
     if version:

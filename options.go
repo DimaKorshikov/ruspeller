@@ -80,8 +80,18 @@ type Options struct {
 	// DisableBigrams turns off contextual bigram reranking and real-word disambiguation.
 	DisableBigrams bool
 
-	// DisableSegmentation turns off 1->2 word splitting, hyphen insertion, and 2->1 merging.
+	// DisableRealWordContext turns off contextual disambiguation of rare valid Layer-2 words
+	// while keeping bigram reranking for OOV typos active.
+	DisableRealWordContext bool
+
+	// DisableSegmentation turns off both 1->2 splitting (including hyphen insertion) and 2->1/3->1 merging.
 	DisableSegmentation bool
+
+	// DisableSplit turns off 1->2 word splitting and missing-hyphen insertion while keeping merges active.
+	DisableSplit bool
+
+	// DisableMerge turns off 2->1 and 3->1 word merging while keeping splits active.
+	DisableMerge bool
 
 	// DisableOverrides skips user WithOverrides replacements (used internally by FixLayout).
 	DisableOverrides bool

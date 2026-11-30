@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DimaKorshikov/ruspeller"
 )
@@ -229,5 +231,93 @@ func TestCLIErrorHandlingLimitsAndBrokenPipe(t *testing.T) {
 	code = run([]string{"fix", "--model", filepath.Join(t.TempDir(), "missing"), "привет"}, strings.NewReader(""), io.Discard, &errBuf)
 	if code == 0 {
 		t.Fatalf("expected non-zero exit code for missing model directory")
+	}
+
+	// 6. Invalid --workers / --max-queue rejected BEFORE model loading (even with missing model dir)
+	errBuf.Reset()
+	code = run([]string{"tsv", "--model", filepath.Join(t.TempDir(), "missing"), "--workers", "9999"}, strings.NewReader(""), io.Discard, &errBuf)
+	if code != 2 || !strings.Contains(errBuf.String(), "--workers") {
+		t.Fatalf("expected exit 2 for huge --workers before load, got code=%d err=%q", code, errBuf.String())
+	}
+	errBuf.Reset()
+	code = run([]string{"tsv", "--model", filepath.Join(t.TempDir(), "missing"), "--max-queue", "999999"}, strings.NewReader(""), io.Discard, &errBuf)
+	if code != 2 || !strings.Contains(errBuf.String(), "--max-queue") {
+		t.Fatalf("expected exit 2 for huge --max-queue before load, got code=%d err=%q", code, errBuf.String())
+	}
+
+	// 7. Explicit --max-queue smaller than --workers (e.g. --workers 4 --max-queue 1) works deterministically
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"tsv", "--model", dir, "--col", "1", "--workers", "4", "--max-queue", "1"},
+		strings.NewReader("1\tкупитьтелефон\n2\tлампа 60 ват\n"), &out, &errBuf)
+	if code != 0 || out.String() != "1\tкупить телефон\n2\tлампа 60 ватт\n" {
+		t.Fatalf("--max-queue 1 failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}
+
+func TestCLITSVBrokenPipeWithOpenPipeDoesNotHang(t *testing.T) {
+	dir := buildTinyTestModelDir(t)
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	// Feed >64 KiB so bufio.Writer flushes and hits failingWriter, then keep pw OPEN
+	// so reader goroutine blocks waiting for the next line!
+	go func() {
+		line := "0001\tкупитьтелефон и вообщем незнаю про лампа 60 ват\n"
+		for i := 0; i < 1500; i++ {
+			if _, err := io.WriteString(pw, line); err != nil {
+				return
+			}
+		}
+		// Intentionally keep pw open until test finishes!
+	}()
+
+	fw := &failingWriter{failAfter: 16}
+	var errBuf bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- run([]string{"tsv", "--model", dir, "--workers", "4", "--max-queue", "8"}, pr, fw, &errBuf)
+	}()
+
+	select {
+	case code := <-done:
+		if code == 0 || !strings.Contains(errBuf.String(), "broken pipe") {
+			t.Fatalf("expected broken pipe exit 1, got code=%d err=%q", code, errBuf.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runTSV hung on open stdin pipe after stdout broken pipe")
+	}
+}
+
+func TestReadLineLimitedCRLFAndEOFBoundaries(t *testing.T) {
+	// 1. Exact 65535-byte payload + CRLF across the 64 KiB bufio boundary MUST succeed!
+	payload := strings.Repeat("a", 65535)
+	br := bufio.NewReaderSize(strings.NewReader(payload+"\r\nnext\n"), 64*1024)
+	got, ok, err := readLineLimited(br, 65535)
+	if err != nil || !ok || len(got) != 65535 {
+		t.Fatalf("65535+CRLF failed: len=%d ok=%v err=%v", len(got), ok, err)
+	}
+	got2, ok, err := readLineLimited(br, 65535)
+	if err != nil || !ok || got2 != "next" {
+		t.Fatalf("second line after 65535+CRLF failed: got=%q ok=%v err=%v", got2, ok, err)
+	}
+
+	// 2. 65536-byte payload + LF with limit 65535 MUST fail!
+	brOver := bufio.NewReaderSize(strings.NewReader(strings.Repeat("b", 65536)+"\n"), 64*1024)
+	if _, _, err := readLineLimited(brOver, 65535); !errors.Is(err, errLineTooLong) {
+		t.Fatalf("expected errLineTooLong for 65536+LF, got %v", err)
+	}
+
+	// 3. Bare trailing \r at EOF without \n MUST NOT be stripped as CRLF!
+	brCR := bufio.NewReaderSize(strings.NewReader("abc\r"), 64)
+	gotCR, ok, err := readLineLimited(brCR, 10)
+	if err != nil || !ok || gotCR != "abc\r" {
+		t.Fatalf("bare trailing CR at EOF should be preserved: got=%q ok=%v err=%v", gotCR, ok, err)
+	}
+	// And 5 bytes + bare \r at EOF (= 6 bytes payload) with limit 5 MUST fail!
+	brCROver := bufio.NewReaderSize(strings.NewReader("abcde\r"), 64)
+	if _, _, err := readLineLimited(brCROver, 5); !errors.Is(err, errLineTooLong) {
+		t.Fatalf("expected errLineTooLong for 5+CR at EOF with limit 5, got %v", err)
 	}
 }

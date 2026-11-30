@@ -41,8 +41,8 @@
 ни кого не было дома	никого не было дома	merge_zero_collocation
 # Contextual bigram reranking & conservative real-word disambiguation
 лампа 60 ват светит ярко	лампа 60 ватт светит ярко	context_numeric_unit
-в метал корпусе прочнее	в металл корпусе прочнее	context_prep_double_letter
-мы с ней в соре давно	мы с ней в ссоре давно	context_prep_double_letter
+драгоценный метал и камень	драгоценный металл и камень	context_bilateral_double_letter
+тонкий метал и пластик	тонкий металл и пластик	context_bilateral_double_letter
 много фотографи с поездки	много фотографий с поездки	context_bigram_rerank
 серию фотографи выложили вечером	серию фотографий выложили вечером	context_bigram_rerank
 показали 10 фотографи города	показали 10 фотографий города	context_bigram_rerank
@@ -51,6 +51,9 @@
 страницы в контакти открыты	страницы в контакте открыты	context_bigram_rerank
 # Contrastive clean guards (must stay unchanged)
 он метал копье и купил вату	он метал копье и купил вату	contrastive_zero_harm
+В соре нашли старую монету	В соре нашли старую монету	contrastive_zero_harm
+Я понял, что либо ты, либо я ошибаюсь	Я понял, что либо ты, либо я ошибаюсь	contrastive_zero_harm
+ктолибо позвонит сегодня	кто-либо позвонит сегодня	hyphen_particle
 по тому пути идти легче	по тому пути идти легче	contrastive_zero_harm
 что бы ни случилось в том месте	что бы ни случилось в том месте	contrastive_zero_harm
 приходить со сменной обувью	приходить со сменной обувью	contrastive_zero_harm

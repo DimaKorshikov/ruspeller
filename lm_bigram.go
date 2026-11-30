@@ -215,8 +215,12 @@ func streamBigramRows(
 		if t2 <= 0 {
 			return 0, false, fmt.Errorf("ruspell: bigrams line %d missing second TAB", lineNo)
 		}
-		freqBytes := bytes.TrimSpace(rest[t2+1:])
-		if len(freqBytes) == 0 || bytes.IndexByte(freqBytes, '\t') >= 0 {
+		rawFreqCol := rest[t2+1:]
+		if bytes.IndexByte(rawFreqCol, '\t') >= 0 {
+			return 0, false, fmt.Errorf("ruspell: bigrams line %d invalid column count", lineNo)
+		}
+		freqBytes := bytes.TrimSpace(rawFreqCol)
+		if len(freqBytes) == 0 {
 			return 0, false, fmt.Errorf("ruspell: bigrams line %d invalid column count", lineNo)
 		}
 		fVal, err := strconv.ParseUint(string(freqBytes), 10, 32)
@@ -596,7 +600,7 @@ func (m *unigramModel) suggestRealWordContext(word, prevCtx, nextCtx string, opt
 	if m == nil || m.bigrams == nil || m.bigrams.count == 0 || m.words == nil || m.deletes == nil {
 		return nil, 0
 	}
-	if opts.DisableBigrams || opts.ByWords || (prevCtx == "" && nextCtx == "") {
+	if opts.DisableBigrams || opts.DisableRealWordContext || opts.ByWords || (prevCtx == "" && nextCtx == "") {
 		return nil, 0
 	}
 	q := normalizeKey(word)
@@ -680,13 +684,20 @@ func (m *unigramModel) suggestRealWordContext(word, prevCtx, nextCtx string, opt
 			if maxBF < minBigram {
 				continue
 			}
-			// Require strong context: either numeric unit ("60 ват" -> "60 ватт"),
-			// bilateral evidence, or high bigram frequency (>= 45 in Safe)
-			if prevCtx != bigramNumToken && leftBF > 0 && rightBF == 0 && leftBF < 45 && opts.Profile == ProfileSafe {
-				continue
-			}
-			if prevCtx != bigramNumToken && rightBF > 0 && leftBF == 0 && rightBF < 45 && opts.Profile == ProfileSafe {
-				continue
+			// Zero-Harm evidence rule for real-word edits:
+			// A bare preposition ("в", "на", "с", ...) alone can create false positives like
+			// "В соре нашли старую монету" -> "В ссоре...". In ProfileSafe require one of:
+			//   (a) numeric unit context ("60 ват" -> "60 ватт"),
+			//   (b) bilateral bigram evidence (both left and right neighbors confirm the candidate), or
+			//   (c) strong non-function-word bigram evidence (>= 120).
+			if opts.Profile == ProfileSafe {
+				numericUnit := prevCtx == bigramNumToken && leftBF >= minBigram
+				bilateral := leftBF >= 30 && rightBF >= 30
+				strongContentLeft := leftBF >= 120 && !isAmbiguousRealWordContextWord(prevCtx)
+				strongContentRight := rightBF >= 120 && !isAmbiguousRealWordContextWord(nextCtx)
+				if !numericUnit && !bilateral && !strongContentLeft && !strongContentRight {
+					continue
+				}
 			}
 
 			score := math.Log10(float64(maxBF)+1.0) + 0.35*math.Log10(float64(freq)+1.0) - 2.0*cost
@@ -707,6 +718,16 @@ func (m *unigramModel) suggestRealWordContext(word, prevCtx, nextCtx string, opt
 		return nil, 0
 	}
 	return []Candidate{bestCand}, 0.88
+}
+
+// isAmbiguousRealWordContextWord reports high-frequency Russian prepositions/conjunctions
+// that alone are too generic to justify overwriting a valid Layer-2 dictionary word in ProfileSafe.
+func isAmbiguousRealWordContextWord(w string) bool {
+	switch w {
+	case "", "в", "во", "с", "со", "к", "о", "об", "у", "и", "а", "но", "на", "по", "за", "из", "от", "до", "под", "над", "при", "про", "без", "не", "ни":
+		return true
+	}
+	return false
 }
 
 // isDoubleLetterConfusion returns true when a and b differ strictly by doubling/undoubling

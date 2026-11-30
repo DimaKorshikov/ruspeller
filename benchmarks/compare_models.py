@@ -322,14 +322,22 @@ def run_python_worker(key: str, inputs_path: Path, out_path: Path) -> int:
         disk_bytes = uni_path.stat().st_size
         if bi_path.exists():
             disk_bytes += bi_path.stat().st_size
-            with gzip.open(bi_path, "rt", encoding="utf-8") as f:
-                for line in f:
-                    s = line.strip()
-                    if not s or s.startswith("#"):
-                        continue
-                    parts = s.split("\t")
-                    if len(parts) >= 3 and parts[0] != "<num>" and parts[1] != "<num>":
-                        ss._bigrams[f"{parts[0]} {parts[1]}"] = int(parts[2])
+            with tempfile.NamedTemporaryFile("w", suffix=".txt", encoding="utf-8", delete=False) as tf:
+                tmp_bi = Path(tf.name)
+                with gzip.open(bi_path, "rt", encoding="utf-8") as f:
+                    for line in f:
+                        s = line.strip()
+                        if not s or s.startswith("#"):
+                            continue
+                        parts = s.split("\t")
+                        if len(parts) >= 3 and parts[0] != "<num>" and parts[1] != "<num>":
+                            tf.write(f"{parts[0]} {parts[1]} {parts[2]}\n")
+            try:
+                loaded = ss.load_bigram_dictionary(str(tmp_bi), term_index=0, count_index=2, encoding="utf-8")
+                if not loaded:
+                    raise RuntimeError(f"symspellpy load_bigram_dictionary failed for {tmp_bi}")
+            finally:
+                tmp_bi.unlink(missing_ok=True)
         disk_mb = disk_bytes / (1024 * 1024)
         load_ms = (time.perf_counter() - t0) * 1000.0
         load_rss = read_proc_mb("VmRSS")
@@ -932,13 +940,14 @@ def main() -> int:
             f"speed={res['words_per_sec']:,.0f} w/s RSS={res['load_rss_mb']:.1f}/{res['peak_rss_mb']:.1f} MB"
         )
 
-    # 3b. Step-by-step ablation on identical inputs (ProfileSafe)
+    # 3b. Monotonic 5-step ablation on identical inputs (ProfileSafe)
     ablation_out: list[dict] = []
     ablation_steps = [
-        ("unigrams_only", "1. Только униграммы (без биграмм и сегментации)", ["--disable-bigrams", "--disable-segmentation"]),
-        ("plus_bigrams", "2. + Биграммы (реранкинг и контекст, без сегментации)", ["--disable-segmentation"]),
-        ("plus_segmentation", "3. + Сегментация (1→2, дефисы, 2→1/3→1 без биграммного реранкинга)", ["--disable-bigrams"]),
-        ("full_v020", f"4. Полный ruspell {ruspell_ver} (Safe)", []),
+        ("unigrams_only", "1. Только униграммы", ["--disable-bigrams", "--disable-segmentation"]),
+        ("plus_bigram_rerank", "2. + Биграммный реранкинг опечаток", ["--disable-segmentation", "--disable-real-word-context"]),
+        ("plus_split", "3. + Разделение склеек и дефисы (1→2)", ["--disable-merge", "--disable-real-word-context"]),
+        ("plus_merge", "4. + Склейка разорванных слов (2→1, 3→1)", ["--disable-real-word-context"]),
+        ("full_v020", f"5. + Контекстная правка редких слов (полный ruspell {ruspell_ver})", []),
     ]
     for akey, alabel, aflags in ablation_steps:
         print(f"[bench] Ablation {alabel}...")

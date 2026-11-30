@@ -78,7 +78,10 @@ func main() {
 	profile := flag.String("profile", "safe", "safe | balanced")
 	mode := flag.String("mode", "fix", "fix | layout")
 	disableBigrams := flag.Bool("disable-bigrams", false, "disable contextual bigrams (for ablation)")
+	disableRealWord := flag.Bool("disable-real-word-context", false, "disable real-word rare-form contextual disambiguation (for ablation)")
 	disableSegmentation := flag.Bool("disable-segmentation", false, "disable 1->2 split and 2->1 merge (for ablation)")
+	disableSplit := flag.Bool("disable-split", false, "disable 1->2 split and hyphenation (for ablation)")
+	disableMerge := flag.Bool("disable-merge", false, "disable 2->1 and 3->1 merge (for ablation)")
 	inputPath := flag.String("input", "", "JSON file containing array of strings")
 	outPath := flag.String("output", "", "JSON output path")
 	flag.Parse()
@@ -119,9 +122,12 @@ func main() {
 	loadRSS := readProcKB("VmRSS")
 
 	opts := ruspell.Options{
-		Profile:             ruspell.ProfileSafe,
-		DisableBigrams:      *disableBigrams,
-		DisableSegmentation: *disableSegmentation,
+		Profile:                ruspell.ProfileSafe,
+		DisableBigrams:         *disableBigrams,
+		DisableRealWordContext: *disableRealWord,
+		DisableSegmentation:    *disableSegmentation,
+		DisableSplit:           *disableSplit,
+		DisableMerge:           *disableMerge,
 	}
 	if *profile == "balanced" {
 		opts.Profile = ruspell.ProfileBalanced

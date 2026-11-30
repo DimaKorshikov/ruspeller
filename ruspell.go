@@ -1166,12 +1166,14 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 			}
 		}
 		prevCtx := ""
-		if hasPlainLeftGap {
-			prevCtx = prevCtxWord
-		}
 		nextCtx := ""
-		if i+1 < len(tokens) && isPlainSpaceBetween(text, tok, tokens[i+1]) {
-			nextCtx = normalizeContextToken(tokens[i+1].Text)
+		if !opts.ByWords {
+			if hasPlainLeftGap {
+				prevCtx = prevCtxWord
+			}
+			if i+1 < len(tokens) && isPlainSpaceBetween(text, tok, tokens[i+1]) {
+				nextCtx = normalizeContextToken(tokens[i+1].Text)
+			}
 		}
 
 		// 1. Deterministic user overrides (highest priority, skipped during FixLayout)
@@ -1271,7 +1273,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		}
 
 		// 4a. Safe 3->1 / 2->1 merge for fragmented words and bound hyphen particles
-		if !opts.DisableSegmentation && !opts.ByWords && i+1 < len(tokens) && !layoutDecs[i+1].convert {
+		if !opts.DisableSegmentation && !opts.DisableMerge && !opts.ByWords && i+1 < len(tokens) && !layoutDecs[i+1].convert {
 			if mp, ok := e.tryMergeTokens(model, tokens, i, text, prevCtx, opts, textHasLower, atSentenceStart); ok {
 				lastTok := tokens[i+mp.spanTokens-1]
 				spanWord := text[tok.ByteStart:lastTok.ByteEnd]
@@ -1373,7 +1375,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		hasHyph := false
 		var splitCand splitCandidate
 		hasSplit := false
-		if !opts.DisableSegmentation && !strings.ContainsRune(norm, '-') {
+		if !opts.DisableSegmentation && !opts.DisableSplit && !strings.ContainsRune(norm, '-') {
 			hyphCand, hasHyph = model.suggestHyphenInsertion(norm)
 			splitCand, hasSplit = model.suggestSplit(norm, prevCtx, nextCtx, opts)
 		}

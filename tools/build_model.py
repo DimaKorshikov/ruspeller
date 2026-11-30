@@ -341,6 +341,17 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, default=MODEL_DIR)
     args = parser.parse_args()
 
+    # Validate ALL explicitly provided input paths BEFORE reading OpenCorpora or touching out_dir!
+    if not args.freq_tsv.is_file():
+        print(f"[build_model] FAIL: --freq-tsv not found: {args.freq_tsv}", file=sys.stderr)
+        return 1
+    if args.modern_words_tsv is not None and not args.modern_words_tsv.is_file():
+        print(f"[build_model] FAIL: --modern-words-tsv not found: {args.modern_words_tsv}", file=sys.stderr)
+        return 1
+    if args.bigrams_tsv is not None and not args.bigrams_tsv.is_file():
+        print(f"[build_model] FAIL: --bigrams-tsv not found: {args.bigrams_tsv}", file=sys.stderr)
+        return 1
+
     morph = pymorphy3.MorphAnalyzer()
     print("[build_model] Extracting canonical OpenCorpora forms (excluding Erro/Dist/Abbr)...")
     oc_clean, oc_hyph = collect_all_clean_opencorpora(morph)
@@ -415,25 +426,17 @@ def main() -> int:
         return 1
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    # Remove legacy plain valid_words.tsv.gz if present so model/ stays clean
-    legacy_val = args.out_dir / "valid_words.tsv.gz"
-    if legacy_val.exists():
-        legacy_val.unlink()
-
-    uni_path = args.out_dir / "unigrams.tsv.gz"
-    val_path = args.out_dir / "valid_words.fc.gz"
-    bi_path = args.out_dir / "bigrams.tsv.gz"
+    # Build and verify the entire model bundle in a staging directory before replacing any output files
+    import shutil
+    import tempfile
 
     def write_deterministic_gz(path: Path, payload: bytes) -> None:
         with path.open("wb") as raw_f:
             with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, compresslevel=9, mtime=0) as gz_f:
                 gz_f.write(payload)
 
-    write_deterministic_gz(uni_path, "".join(f"{w}\t{freq}\n" for w, freq in unigrams).encode("utf-8"))
-    write_deterministic_gz(val_path, encode_front_coded(valid_only))
-
     bigrams: list[tuple[str, str, int]] = []
-    if args.bigrams_tsv and args.bigrams_tsv.exists():
+    if args.bigrams_tsv is not None:
         bigram_vocab = all_known | set(SINGLE_RU_WORDS) | {BIGRAM_NUM_TOKEN}
         bigrams, bi_rejected = load_filtered_bigrams(
             args.bigrams_tsv,
@@ -442,93 +445,122 @@ def main() -> int:
             min_count=args.min_bigram_count,
             max_bigrams=args.max_bigrams,
         )
+        if not bigrams:
+            print(f"[build_model] FAIL: --bigrams-tsv yielded 0 valid bigrams: {args.bigrams_tsv}", file=sys.stderr)
+            return 1
         bad_bi_q = [c for _, _, c in bigrams if c not in allowed_set]
         if bad_bi_q:
             print(f"[build_model] FAIL: non-quantized bigram frequencies emitted: {bad_bi_q[:5]}", file=sys.stderr)
             return 1
-        write_deterministic_gz(
-            bi_path,
-            "".join(f"{w1}\t{w2}\t{c}\n" for w1, w2, c in bigrams).encode("utf-8"),
-        )
         print(f"[build_model] Quantized clean bigrams: {len(bigrams):,} (rejected non-vocab pairs: {bi_rejected:,})")
-    elif bi_path.exists():
-        bi_path.unlink()
 
-    import importlib.metadata
-
+    stage_dir = Path(tempfile.mkdtemp(prefix=".build_stage_", dir=str(args.out_dir)))
     try:
-        dict_pkg_ver = importlib.metadata.version("pymorphy3-dicts-ru")
-    except Exception:
-        dict_pkg_ver = "2.4.417150.4580142"
+        st_uni = stage_dir / "unigrams.tsv.gz"
+        st_val = stage_dir / "valid_words.fc.gz"
+        st_bi = stage_dir / "bigrams.tsv.gz"
 
-    file_licenses = {
-        "unigrams.tsv.gz": "CC-BY-SA-3.0",
-        "valid_words.fc.gz": "CC-BY-SA-3.0",
-    }
-    if bigrams:
-        file_licenses["bigrams.tsv.gz"] = "CC-BY-SA-3.0"
+        write_deterministic_gz(st_uni, "".join(f"{w}\t{freq}\n" for w, freq in unigrams).encode("utf-8"))
+        write_deterministic_gz(st_val, encode_front_coded(valid_only))
+        if bigrams:
+            write_deterministic_gz(
+                st_bi,
+                "".join(f"{w1}\t{w2}\t{c}\n" for w1, w2, c in bigrams).encode("utf-8"),
+            )
 
-    engine_min_ver = args.engine_min_version or ("0.2.0" if bigrams else update_manifest.DEFAULT_ENGINE_MIN_VERSION)
+        import importlib.metadata
 
-    provenance = {
-        "code_license": "MIT",
-        "model_data_license": "CC-BY-SA-3.0",
-        "model_data_license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
-        "third_party_licenses_file": "THIRD_PARTY_LICENSES",
-        "file_licenses": file_licenses,
-        "upstream_sources": [
-            {
-                "name": "OpenCorpora via pymorphy3-dicts-ru",
-                "version": dict_pkg_ver,
-                "license": "CC-BY-SA-3.0",
-                "url": "https://opencorpora.org/",
-                "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
-                "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries",
+        try:
+            dict_pkg_ver = importlib.metadata.version("pymorphy3-dicts-ru")
+        except Exception:
+            dict_pkg_ver = "2.4.417150.4580142"
+
+        file_licenses = {
+            "unigrams.tsv.gz": "CC-BY-SA-3.0",
+            "valid_words.fc.gz": "CC-BY-SA-3.0",
+        }
+        if bigrams:
+            file_licenses["bigrams.tsv.gz"] = "CC-BY-SA-3.0"
+
+        engine_min_ver = args.engine_min_version or ("0.2.0" if bigrams else "0.1.0")
+
+        provenance = {
+            "code_license": "MIT",
+            "model_data_license": "CC-BY-SA-3.0",
+            "model_data_license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+            "third_party_licenses_file": "THIRD_PARTY_LICENSES",
+            "file_licenses": file_licenses,
+            "upstream_sources": [
+                {
+                    "name": "OpenCorpora via pymorphy3-dicts-ru",
+                    "version": dict_pkg_ver,
+                    "license": "CC-BY-SA-3.0",
+                    "url": "https://opencorpora.org/",
+                    "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
+                    "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries",
+                },
+                {
+                    "name": "rulemma curated modern Russian 2018-2026 lexicon",
+                    "version": "2026.11",
+                    "license": "MIT",
+                    "url": "https://github.com/DimaKorshikov/rulemma",
+                    "transformations": "Added clean modern technical and everyday Russian inflected forms",
+                },
+                {
+                    "name": "Unicode CLDR SI/IT unit names",
+                    "version": "49",
+                    "license": "Unicode-3.0",
+                    "url": "https://www.unicode.org/license.txt",
+                    "transformations": "Selected Russian SI/IT unit forms and standard abbreviations",
+                },
+                {
+                    "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
+                    "version": args.model_version,
+                    "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
+                    "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid",
+                },
+            ],
+            "quantization": {
+                "method": "log10-grid-v1",
+                "grid_steps": QUANT_GRID_STEPS,
+                "unique_levels": len(QUANT_LEVELS),
+                "min_value": QUANT_LEVELS[0],
+                "max_value": QUANT_LEVELS[-1],
+                "levels": QUANT_LEVELS,
             },
-            {
-                "name": "rulemma curated modern Russian 2018-2026 lexicon",
-                "version": "2026.11",
-                "license": "MIT",
-                "url": "https://github.com/DimaKorshikov/rulemma",
-                "transformations": "Added clean modern technical and everyday Russian inflected forms",
-            },
-            {
-                "name": "Unicode CLDR SI/IT unit names",
-                "version": "49",
-                "license": "Unicode-3.0",
-                "url": "https://www.unicode.org/license.txt",
-                "transformations": "Selected Russian SI/IT unit forms and standard abbreviations",
-            },
-            {
-                "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
-                "version": args.model_version,
-                "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
-                "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid",
-            },
-        ],
-        "quantization": {
-            "method": "log10-grid-v1",
-            "grid_steps": QUANT_GRID_STEPS,
-            "unique_levels": len(QUANT_LEVELS),
-            "min_value": QUANT_LEVELS[0],
-            "max_value": QUANT_LEVELS[-1],
-            "levels": QUANT_LEVELS,
-        },
-        "valid_words_encoding": "front-coded-v1 (gzip-9)",
-        "anti_typo_check": f"verified 0/{len(MUST_NOT_BE_VALID)} forbidden typos present; {len(MUST_BE_VALID)}/{len(MUST_BE_VALID)} required valid forms present",
-        "max_unigrams": args.max_unigrams,
-        "max_bigrams": len(bigrams),
-        "min_valid_count": args.min_valid_count,
-    }
-    manifest = update_manifest.build_manifest(
-        args.out_dir,
-        model_version=args.model_version,
-        engine_min_version=engine_min_ver,
-        provenance=provenance,
-    )
-    (args.out_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+            "valid_words_encoding": "front-coded-v1 (gzip-9)",
+            "anti_typo_check": f"verified 0/{len(MUST_NOT_BE_VALID)} forbidden typos present; {len(MUST_BE_VALID)}/{len(MUST_BE_VALID)} required valid forms present",
+            "max_unigrams": args.max_unigrams,
+            "max_bigrams": len(bigrams),
+            "min_valid_count": args.min_valid_count,
+        }
+        manifest = update_manifest.build_manifest(
+            stage_dir,
+            model_version=args.model_version,
+            engine_min_version=engine_min_ver,
+            provenance=provenance,
+        )
+        st_man = stage_dir / "manifest.json"
+        st_man.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        # Promote verified staged artifacts into args.out_dir atomically per file
+        uni_path = args.out_dir / "unigrams.tsv.gz"
+        val_path = args.out_dir / "valid_words.fc.gz"
+        bi_path = args.out_dir / "bigrams.tsv.gz"
+        man_path = args.out_dir / "manifest.json"
+
+        st_uni.replace(uni_path)
+        st_val.replace(val_path)
+        if bigrams:
+            st_bi.replace(bi_path)
+        elif bi_path.exists():
+            bi_path.unlink()
+        legacy_val = args.out_dir / "valid_words.tsv.gz"
+        if legacy_val.exists():
+            legacy_val.unlink()
+        st_man.replace(man_path)
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
     uni_kb = uni_path.stat().st_size / 1024
     val_kb = val_path.stat().st_size / 1024

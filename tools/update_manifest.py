@@ -12,8 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = ROOT / "model"
 
 SCHEMA_VERSION = 1
-DEFAULT_MODEL_VERSION = "2026.11.2"
-DEFAULT_ENGINE_MIN_VERSION = "0.1.0"
+DEFAULT_MODEL_VERSION = "2026.11.3"
+DEFAULT_ENGINE_MIN_VERSION = "0.2.0"
 
 KNOWN_MODEL_FILES = [
     ("unigrams", ("unigrams.tsv.gz", "unigrams.tsv")),
@@ -22,6 +22,17 @@ KNOWN_MODEL_FILES = [
     ("whitelist", ("whitelist.tsv.gz", "whitelist.tsv")),
     ("overrides", ("overrides.tsv.gz", "overrides.tsv")),
 ]
+
+
+def _semver_tuple(v: str) -> tuple[int, int, int]:
+    parts = v.strip().split("-", 1)[0].split(".")
+    if len(parts) != 3:
+        raise ValueError(f"invalid semver: {v!r}")
+    return int(parts[0]), int(parts[1]), int(parts[2])
+
+
+def required_engine_min_version(files: dict[str, str]) -> str:
+    return "0.2.0" if "bigrams" in files else "0.1.0"
 
 
 def sha256_file(path: Path) -> str:
@@ -83,26 +94,61 @@ def build_manifest(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate or verify ruspell model/manifest.json")
     parser.add_argument("--model-dir", type=Path, default=MODEL_DIR)
-    parser.add_argument("--model-version", default=DEFAULT_MODEL_VERSION)
-    parser.add_argument("--engine-min-version", default=DEFAULT_ENGINE_MIN_VERSION)
+    parser.add_argument("--model-version", default=None, help="Explicit model_version (defaults to preserving existing manifest value)")
+    parser.add_argument("--engine-min-version", default=None, help="Explicit engine_min_version (defaults to preserving existing value, >=0.2.0 if bigrams present)")
     parser.add_argument("--check", action="store_true", help="Verify existing manifest.json matches files on disk")
     args = parser.parse_args()
 
     out_path = args.model_dir / "manifest.json"
+    existing_data: dict | None = None
     existing_prov = None
     if out_path.exists():
         try:
             existing_data = json.loads(out_path.read_text(encoding="utf-8"))
             existing_prov = existing_data.get("provenance")
         except Exception:
+            existing_data = None
             existing_prov = None
+
+    resolved_model_ver = args.model_version or (
+        str(existing_data.get("model_version")) if isinstance(existing_data, dict) and existing_data.get("model_version") else DEFAULT_MODEL_VERSION
+    )
+    probe = build_manifest(
+        args.model_dir,
+        model_version=resolved_model_ver,
+        engine_min_version=DEFAULT_ENGINE_MIN_VERSION,
+        provenance=existing_prov,
+    )
+    min_needed = required_engine_min_version(probe["files"])
+    if args.engine_min_version is not None:
+        resolved_engine_min = args.engine_min_version
+    elif isinstance(existing_data, dict) and existing_data.get("engine_min_version"):
+        cur_min = str(existing_data["engine_min_version"])
+        resolved_engine_min = cur_min if _semver_tuple(cur_min) >= _semver_tuple(min_needed) else min_needed
+    else:
+        resolved_engine_min = min_needed
 
     manifest = build_manifest(
         args.model_dir,
-        model_version=args.model_version,
-        engine_min_version=args.engine_min_version,
+        model_version=resolved_model_ver,
+        engine_min_version=resolved_engine_min,
         provenance=existing_prov,
     )
+
+    if not args.check:
+        try:
+            if _semver_tuple(resolved_engine_min) < _semver_tuple(min_needed):
+                print(
+                    f"[manifest] FAIL: engine_min_version={resolved_engine_min!r} is lower than required {min_needed!r} for files {sorted(manifest['files'])}",
+                    file=sys.stderr,
+                )
+                return 1
+        except ValueError as exc:
+            print(f"[manifest] FAIL: invalid engine_min_version: {exc}", file=sys.stderr)
+            return 1
+        out_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"[manifest] Wrote {out_path}: {json.dumps(manifest['counts'], ensure_ascii=False)}")
+        return 0
 
     if args.check:
         if not out_path.exists():
@@ -113,6 +159,26 @@ def main() -> int:
             if existing.get(field) != manifest.get(field):
                 print(f"[manifest] FAIL: mismatch in {field}", file=sys.stderr)
                 return 1
+        if not str(existing.get("model_version", "")).strip():
+            print("[manifest] FAIL: missing model_version", file=sys.stderr)
+            return 1
+        if args.model_version and existing.get("model_version") != args.model_version:
+            print(f"[manifest] FAIL: model_version mismatch ({existing.get('model_version')} != {args.model_version})", file=sys.stderr)
+            return 1
+        existing_min = str(existing.get("engine_min_version", "")).strip()
+        try:
+            if not existing_min or _semver_tuple(existing_min) < _semver_tuple(min_needed):
+                print(
+                    f"[manifest] FAIL: engine_min_version={existing_min!r} is lower than required {min_needed!r} for files {sorted(manifest['files'])}",
+                    file=sys.stderr,
+                )
+                return 1
+        except ValueError as exc:
+            print(f"[manifest] FAIL: invalid engine_min_version: {exc}", file=sys.stderr)
+            return 1
+        if args.engine_min_version and existing_min != args.engine_min_version:
+            print(f"[manifest] FAIL: engine_min_version mismatch ({existing_min} != {args.engine_min_version})", file=sys.stderr)
+            return 1
         # Verify explicit licensing provenance and quantization grid when declared
         prov = existing.get("provenance") or {}
         file_lic = prov.get("file_licenses") or {}
@@ -153,8 +219,6 @@ def main() -> int:
         print(f"[manifest] OK: {out_path} verified ({manifest['counts']})")
         return 0
 
-    out_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"[manifest] Wrote {out_path}: {json.dumps(manifest['counts'], ensure_ascii=False)}")
     return 0
 
 

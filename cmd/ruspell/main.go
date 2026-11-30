@@ -23,6 +23,7 @@ import (
 const (
 	defaultMaxLineBytes = 4 << 20 // 4 MiB per input line
 	maxAllowedQueue     = 4096
+	maxAllowedWorkers   = 256
 )
 
 var errLineTooLong = errors.New("input line exceeds --max-line-bytes limit")
@@ -94,30 +95,26 @@ func parseProfile(name string) (ruspell.Profile, error) {
 	}
 }
 
-// readLineLimited reads one line (without trailing \n or \r\n) enforcing a strict byte limit
-// so malicious or corrupted streams without newlines cannot exhaust memory.
+// readLineLimited reads one line (stripping trailing \n or \r\n, while preserving a bare
+// trailing \r at EOF) and enforces a strict byte limit on the line payload so unbounded
+// streams without newlines cannot exhaust memory.
 func readLineLimited(br *bufio.Reader, maxBytes int) (string, bool, error) {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxLineBytes
 	}
+	// Allow up to maxBytes + 2 raw bytes before stripping CRLF so a maxBytes-length line
+	// ending in "\r\n" across a 64 KiB ReadSlice boundary is handled accurately.
+	hardRawCap := maxBytes + 2
 	var buf []byte
+	hadLF := false
 	for {
 		frag, err := br.ReadSlice('\n')
-		if len(buf)+len(frag) > maxBytes {
-			// Check whether the only excess byte is trailing \n or \r\n
-			trimmedLen := len(buf) + len(frag)
-			if len(frag) > 0 && frag[len(frag)-1] == '\n' {
-				trimmedLen--
-				if trimmedLen > 0 && ((len(frag) >= 2 && frag[len(frag)-2] == '\r') || (len(frag) == 1 && len(buf) > 0 && buf[len(buf)-1] == '\r')) {
-					trimmedLen--
-				}
-			}
-			if trimmedLen > maxBytes {
-				return "", false, fmt.Errorf("%w (%d bytes)", errLineTooLong, maxBytes)
-			}
+		if len(buf)+len(frag) > hardRawCap {
+			return "", false, fmt.Errorf("%w (%d bytes)", errLineTooLong, maxBytes)
 		}
 		buf = append(buf, frag...)
 		if err == nil {
+			hadLF = true
 			break
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
@@ -132,8 +129,10 @@ func readLineLimited(br *bufio.Reader, maxBytes int) (string, bool, error) {
 		return "", false, err
 	}
 
-	buf = bytes.TrimSuffix(buf, []byte{'\n'})
-	buf = bytes.TrimSuffix(buf, []byte{'\r'})
+	if hadLF {
+		buf = bytes.TrimSuffix(buf, []byte{'\n'})
+		buf = bytes.TrimSuffix(buf, []byte{'\r'})
+	}
 	if len(buf) > maxBytes {
 		return "", false, fmt.Errorf("%w (%d bytes)", errLineTooLong, maxBytes)
 	}
@@ -432,12 +431,16 @@ func runTSV(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "ruspell tsv: --col must be >= 0")
 		return 2
 	}
-	if *workers < 1 {
-		fmt.Fprintln(stderr, "ruspell tsv: --workers must be >= 1")
+	if *workers < 1 || *workers > maxAllowedWorkers {
+		fmt.Fprintf(stderr, "ruspell tsv: --workers must be in 1..%d\n", maxAllowedWorkers)
 		return 2
 	}
 	if *maxLine <= 0 {
 		fmt.Fprintln(stderr, "ruspell tsv: --max-line-bytes must be positive")
+		return 2
+	}
+	if *maxQueue < 0 || *maxQueue > maxAllowedQueue {
+		fmt.Fprintf(stderr, "ruspell tsv: --max-queue must be in 0..%d\n", maxAllowedQueue)
 		return 2
 	}
 	prof, err := parseProfile(*profileStr)
@@ -445,6 +448,19 @@ func runTSV(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "ruspell tsv: %v\n", err)
 		return 2
 	}
+
+	effectiveWorkers := *workers
+	queueCap := *maxQueue
+	if queueCap <= 0 {
+		queueCap = effectiveWorkers * 4
+		if queueCap > maxAllowedQueue {
+			queueCap = maxAllowedQueue
+		}
+	} else if effectiveWorkers > queueCap {
+		// Respect an explicitly smaller --max-queue by capping launched workers too.
+		effectiveWorkers = queueCap
+	}
+
 	eng, err := loadEngineForCLI(*modelDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "ruspell tsv: %v\n", err)
@@ -457,8 +473,8 @@ func runTSV(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		DisableSegmentation: *noSeg,
 	}
 
-	// Single-worker fast path: zero channels, zero reorder overhead
-	if *workers == 1 {
+	// Single-worker fast path (also used when --max-queue=1): zero channels, zero reorder overhead
+	if effectiveWorkers == 1 {
 		br := bufio.NewReaderSize(stdin, 64*1024)
 		bw := bufio.NewWriterSize(stdout, 64*1024)
 		for {
@@ -488,17 +504,6 @@ func runTSV(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
-	}
-
-	queueCap := *maxQueue
-	if queueCap <= 0 {
-		queueCap = *workers * 4
-	}
-	if queueCap < *workers {
-		queueCap = *workers
-	}
-	if queueCap > maxAllowedQueue {
-		queueCap = maxAllowedQueue
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -555,8 +560,8 @@ func runTSV(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}()
 
 	var workersWG sync.WaitGroup
-	workersWG.Add(*workers)
-	for w := 0; w < *workers; w++ {
+	workersWG.Add(effectiveWorkers)
+	for w := 0; w < effectiveWorkers; w++ {
 		go func() {
 			defer workersWG.Done()
 			for {
@@ -614,13 +619,19 @@ func runTSV(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	readerWG.Wait()
+	// Wait for all worker goroutines (they exit immediately when ctx is canceled).
 	workersWG.Wait()
 
 	if writeErr != nil {
+		// Do NOT block indefinitely on readerWG.Wait() when stdout already broke while an
+		// external stdin (e.g. an open pipe) is still waiting for the next line.
+		if stdin == os.Stdin {
+			_ = os.Stdin.Close()
+		}
 		fmt.Fprintf(stderr, "ruspell tsv: write stdout: %v\n", writeErr)
 		return 1
 	}
+	readerWG.Wait()
 	readErrMu.Lock()
 	rErr := readErr
 	readErrMu.Unlock()

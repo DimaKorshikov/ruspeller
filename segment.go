@@ -417,7 +417,9 @@ func (e *Engine) tryMergeTokens(
 	}
 
 	// 2. Bound Russian hyphen particles & complex prepositions ("кого нибудь" -> "кого-нибудь",
-	// "из под" -> "из-под", "из за" -> "из-за"):
+	// "из под" -> "из-под", "из за" -> "из-за").
+	// Note: "либо" is intentionally NOT merged from space-separated words because Russian uses the
+	// legitimate correlative conjunction "что либо X, либо Y" ("Я понял, что либо ты, либо я ошибаюсь").
 	if w1 == "нибудь" {
 		cand := w0 + "-" + w1
 		if model.isValid(cand) {
@@ -425,17 +427,6 @@ func (e *Engine) tryMergeTokens(
 				spanTokens: 2,
 				corrected:  preserveCase(t0.Text, cand),
 				confidence: 0.96,
-			}, true
-		}
-	}
-	if w1 == "либо" && w0 != "или" && nextCtx != "либо" {
-		// Check canonical indefinite pronouns/adverbs ("кто-либо", "что-либо", "где-либо", "какой-либо", ...)
-		cand := w0 + "-либо"
-		if model.isValid(cand) && isIndefiniteBaseForHyphen(w0) {
-			return mergeProposal{
-				spanTokens: 2,
-				corrected:  preserveCase(t0.Text, cand),
-				confidence: 0.94,
 			}, true
 		}
 	}
@@ -589,18 +580,6 @@ func isRussianCompoundPrefix(w string) bool {
 		"много", "мало", "высоко", "низко", "широко", "глубоко", "быстро", "долго",
 		"кратко", "ново", "старо", "влаго", "ударо", "огне", "морозо", "износо", "пыле", "шумо",
 		"интернет", "онлайн", "офлайн", "оффлайн", "медиа", "веб", "смарт":
-		return true
-	}
-	return false
-}
-
-func isIndefiniteBaseForHyphen(w string) bool {
-	switch w {
-	case "кто", "кого", "кому", "кем", "ком",
-		"что", "чего", "чему", "чем",
-		"где", "куда", "откуда", "когда", "как", "почему", "зачем", "сколько",
-		"какой", "какая", "какое", "какие", "какого", "какому", "каким", "каком", "какую", "каких", "какими",
-		"чей", "чья", "чье", "чьи", "чьего", "чьему", "чьим", "чьем", "чью", "чьих":
 		return true
 	}
 	return false

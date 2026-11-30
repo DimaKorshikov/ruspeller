@@ -280,6 +280,7 @@ func TestBigramParserValidationAndLimits(t *testing.T) {
 		{"invalid_utf8", []byte("привет\tмир\t10\n\xff\xfe\tмир\t5\n")},
 		{"missing_col", []byte("привет\t10\n")},
 		{"extra_col", []byte("привет\tмир\t10\textra\n")},
+		{"trailing_empty_col", []byte("кот\tспит\t10\t\n")},
 		{"zero_freq", []byte("привет\tмир\t0\n")},
 		{"bad_freq", []byte("привет\tмир\tabc\n")},
 		{"nul_byte", []byte("при\x00вет\tмир\t10\n")},
@@ -396,5 +397,23 @@ func TestSplitMergeCoordinatesAndIdempotence(t *testing.T) {
 	res2 := eng.Check(res.Corrected)
 	if res2.Changed || res2.Corrected != res.Corrected {
 		t.Fatalf("not idempotent: second pass changed %q -> %q", res.Corrected, res2.Corrected)
+	}
+}
+
+func TestByWordsIgnoresNeighborContext(t *testing.T) {
+	eng := loadProductionModelOrFail(t)
+	// With ByWords=true, a token's correction must NOT depend on adjacent words
+	// (neither bigram reranking nor trailing "и" split nor real-word numeric context).
+	opts := Options{ByWords: true}
+	isolated := eng.FixWithOptions("фотографи", opts)
+	withLeft := eng.FixWithOptions("много фотографи", opts)
+	if !strings.HasSuffix(withLeft, " "+isolated) {
+		t.Fatalf("ByWords leaked left context: isolated=%q, withLeft=%q", isolated, withLeft)
+	}
+	if got := eng.FixWithOptions("лампа 60 ват", opts); got != "лампа 60 ват" {
+		t.Fatalf("ByWords must not run real-word bigram disambiguation, got %q", got)
+	}
+	if got := eng.FixWithOptions("иностранныхи граждан", opts); got == "иностранных и граждан" {
+		t.Fatalf("ByWords leaked right context into trailing 'и' split: %q", got)
 	}
 }
