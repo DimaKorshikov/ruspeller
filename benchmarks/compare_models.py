@@ -790,7 +790,11 @@ def main() -> int:
     }
     print(
         f"[bench] Overlap check: RuSpellGold⊂Multidomain = {rg_in_md}/{len(ruspellgold)} ({overlap_info['overlap_pct']}%), "
-        f"RUSpellRU train∩test = {ru_train_overlap}, dedup clean = {len(ru_dedup_indices)}/{len(ruspellru)}"
+        + (
+            f"RUSpellRU train∩test = {ru_train_overlap}, dedup clean = {len(ru_dedup_indices)}/{len(ruspellru)}"
+            if has_train
+            else "RUSpellRU train∩test = not checked (no train file)"
+        )
     )
 
     # Combine RUSpellRU + MultidomainGold in one pass per isolated subprocess so load_ms/RSS are measured once.

@@ -140,7 +140,17 @@ func buildUnigramModelWithValidSetChecked(unigrams map[string]uint32, validSet *
 		cap   uint16
 		last  uint32 // last inserted wordID (for fast O(1) dedup within the same word)
 	}
-	counts := make(map[uint64]bucketHead, len(indexedIDs)*6)
+	countsHint := len(indexedIDs) * 6
+	if limits.maxDeleteIndexBytes > 0 {
+		maxHint := limits.maxDeleteIndexBytes / 24
+		if maxHint < 16 {
+			maxHint = 16
+		}
+		if countsHint > maxHint {
+			countsHint = maxHint
+		}
+	}
+	counts := make(map[uint64]bucketHead, countsHint)
 	var scratch []rune
 	var delHashes [40]uint64
 	totalPostings := 0
