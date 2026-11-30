@@ -350,7 +350,7 @@ def prepare_stage_extras(stage_dir: Path, out_dir: Path) -> dict[str, str]:
             existing_file_licenses = {}
 
     for item in out_resolved.iterdir():
-        if item.name in _GENERATED_MODEL_FILES or item.name.startswith("."):
+        if item.name in _GENERATED_MODEL_FILES or item.name.startswith(".build_"):
             continue
         dst = stage_dir / item.name
         if not dst.exists():
@@ -398,17 +398,19 @@ def publish_staged_model(
 
     1. Preserves out_dir directory permissions (or sets 0o755 for a new directory) instead
        of leaking mkdtemp's restrictive 0o700 mode.
-    2. When out_dir already exists, atomically exchanges stage_dir and out_dir in a single
-       kernel renameat2(RENAME_EXCHANGE) call on Linux (zero missing-path window even on SIGKILL),
+    2. When out_dir does not exist yet, publishes via a single atomic os.rename().
+    3. When out_dir already exists, atomically exchanges stage_dir and out_dir in a single
+       kernel renameat2(RENAME_EXCHANGE) call (zero missing-path window even under SIGKILL),
        then removes the swapped-out old directory now located at stage_dir.
-    3. Falls back to sibling backup + rollback rename only on filesystems/OS without RENAME_EXCHANGE.
+    4. If atomic directory exchange is unsupported on the current OS/filesystem, fails loudly
+       BEFORE touching out_dir so the existing model stays completely intact and loadable
+       at out_dir (never performs a non-atomic two-rename swap that could disappear on SIGKILL).
 
-    Returns 'rename_new', 'rename_exchange', or 'backup_swap' describing the path taken.
+    Returns 'rename_new' or 'rename_exchange'.
     """
     import errno as errno_mod
     import shutil
     import stat
-    import tempfile
 
     do_rename = rename_fn if rename_fn is not None else os.rename
     do_exchange = exchange_fn if exchange_fn is not None else _linux_rename_exchange
@@ -427,34 +429,21 @@ def publish_staged_model(
         do_rename(stage_dir, out_resolved)
         return "rename_new"
 
-    # Primary path on Linux: single atomic kernel syscall RENAME_EXCHANGE (no missing-path window!)
+    # Single atomic kernel syscall RENAME_EXCHANGE (zero missing-path window even under SIGKILL)
     try:
         do_exchange(stage_dir, out_resolved)
-        # stage_dir now points to the previous out_dir; clean it up safely.
-        shutil.rmtree(stage_dir, ignore_errors=True)
-        return "rename_exchange"
     except OSError as exc:
-        if exc.errno not in (errno_mod.ENOSYS, errno_mod.EINVAL, errno_mod.EOPNOTSUPP):
-            raise
-
-    # Portable fallback for non-Linux OS or filesystems lacking RENAME_EXCHANGE
-    backup_dir: Path | None = None
-    moved_old = False
-    try:
-        tmp_backup = Path(tempfile.mkdtemp(prefix=f".{out_resolved.name}.backup_", dir=str(parent)))
-        tmp_backup.rmdir()
-        backup_dir = tmp_backup
-        do_rename(out_resolved, backup_dir)
-        moved_old = True
-        do_rename(stage_dir, out_resolved)
-    except BaseException:
-        if moved_old and backup_dir is not None and backup_dir.exists() and not out_resolved.exists():
-            os.rename(backup_dir, out_resolved)
+        if exc.errno in (errno_mod.ENOSYS, errno_mod.EINVAL, errno_mod.EOPNOTSUPP):
+            raise OSError(
+                exc.errno,
+                f"atomic directory swap (renameat2 RENAME_EXCHANGE) unavailable for {out_resolved}; "
+                "refusing non-atomic replacement so existing model remains intact",
+                str(out_resolved),
+            ) from exc
         raise
-    else:
-        if backup_dir is not None and backup_dir.exists():
-            shutil.rmtree(backup_dir, ignore_errors=True)
-    return "backup_swap"
+    # stage_dir now points to the previous out_dir; clean it up safely.
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    return "rename_exchange"
 
 
 def encode_front_coded(sorted_words: list[str]) -> bytes:

@@ -5,7 +5,6 @@ import argparse
 import gzip
 import hashlib
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -24,7 +23,6 @@ KNOWN_MODEL_FILES = [
     ("overrides", ("overrides.tsv.gz", "overrides.tsv")),
 ]
 
-_SEMVER_IDENT_RE = re.compile(r"^[0-9A-Za-z-]+$")
 _MAX_SEMVER_CORE_INT = (1 << 31) - 1  # Safe for Go strconv.Atoi on both 32-bit and 64-bit platforms
 
 
@@ -32,8 +30,16 @@ def _is_ascii_digits(s: str) -> bool:
     return bool(s) and all("0" <= ch <= "9" for ch in s)
 
 
+def _is_valid_semver_ident(s: str) -> bool:
+    """Exact ASCII character-by-character match for Go isValidSemVerIdent in ruspell.go."""
+    return bool(s) and all(
+        ("0" <= ch <= "9") or ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ch == "-"
+        for ch in s
+    )
+
+
 def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
-    """Strict SemVer 2.0.0 parser matching Go parseSemVerStrict in ruspell.go (ASCII digits only)."""
+    """Strict SemVer 2.0.0 parser matching Go parseSemVerStrict in ruspell.go (ASCII only)."""
     if not isinstance(v, str) or not v or v.strip() != v:
         raise ValueError(f"invalid semver {v!r}: empty or unexpected whitespace")
     s = v
@@ -42,7 +48,7 @@ def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
         if not build:
             raise ValueError(f"invalid semver {v!r}: empty build metadata")
         for ident in build.split("."):
-            if not ident or not _SEMVER_IDENT_RE.match(ident):
+            if not _is_valid_semver_ident(ident):
                 raise ValueError(f"invalid semver {v!r}: bad build metadata {ident!r}")
     pre_parts: tuple[str, ...] = ()
     if "-" in s:
@@ -51,7 +57,7 @@ def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
             raise ValueError(f"invalid semver {v!r}: empty prerelease")
         raw_pre = pre.split(".")
         for ident in raw_pre:
-            if not ident or not _SEMVER_IDENT_RE.match(ident):
+            if not _is_valid_semver_ident(ident):
                 raise ValueError(f"invalid semver {v!r}: bad prerelease {ident!r}")
             if _is_ascii_digits(ident) and len(ident) > 1 and ident[0] == "0":
                 raise ValueError(f"invalid semver {v!r}: numeric prerelease leading zero {ident!r}")

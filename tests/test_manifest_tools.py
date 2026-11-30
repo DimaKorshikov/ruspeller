@@ -142,6 +142,8 @@ class TestManifestAndModelTools(unittest.TestCase):
                 "0.2.9223372036854775808",  # overflows Go strconv.Atoi on amd64
                 "0.2.2147483648",           # exceeds 32-bit signed int limit
                 "0.2.0-0\u0661",            # non-ASCII digit in prerelease
+                "0.2.0+ok\n.next",          # embedded LF inside build metadata
+                "0.2.0-rc\n.1",             # embedded LF inside prerelease
             ):
                 with self.assertRaises(ValueError, msg=f"build_manifest should reject {bad_ver!r}"):
                     update_manifest.build_manifest(mdir, engine_min_version=bad_ver)
@@ -218,6 +220,7 @@ class TestManifestAndModelTools(unittest.TestCase):
             self._create_mini_model(out_dir, with_bigrams=True, word="старое")
             (out_dir / "LICENSE").write_text("CC-BY-SA-3.0\n", encoding="utf-8")
             (out_dir / "whitelist.tsv").write_text("бренда\nбрендб\n", encoding="utf-8")
+            (out_dir / ".gitignore").write_text("*.tmp\n", encoding="utf-8")
             os.chmod(out_dir, 0o775)
             expected_mode = stat.S_IMODE(out_dir.stat().st_mode)
 
@@ -266,8 +269,11 @@ class TestManifestAndModelTools(unittest.TestCase):
 
             # Target permissions MUST match original out_dir (not mkdtemp's 0o700!)
             self.assertEqual(stat.S_IMODE(out_dir.stat().st_mode), expected_mode)
-            # LICENSE and user whitelist.tsv MUST be preserved AND whitelist.tsv MUST be in manifest.json!
+            # LICENSE, user hidden files (.gitignore), and user whitelist.tsv MUST be preserved
+            # AND whitelist.tsv MUST be covered by manifest.json!
             self.assertTrue((out_dir / "LICENSE").is_file())
+            self.assertTrue((out_dir / ".gitignore").is_file())
+            self.assertEqual((out_dir / ".gitignore").read_text(encoding="utf-8"), "*.tmp\n")
             self.assertTrue((out_dir / "whitelist.tsv").is_file())
             published_man = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(published_man["files"].get("whitelist"), "whitelist.tsv")
@@ -282,33 +288,32 @@ class TestManifestAndModelTools(unittest.TestCase):
             )
             self.assertEqual(p_new_ok.returncode, 0, f"published model with whitelist failed --check: {p_new_ok.stderr}")
 
-            # 3. Also verify fallback backup_swap rollback when RENAME_EXCHANGE returns ENOSYS
+            # 3. When atomic RENAME_EXCHANGE is unavailable (ENOSYS), publish MUST fail loudly
+            #    BEFORE touching out_dir (zero renames), keeping the existing model intact & valid!
             stage2 = Path(tempfile.mkdtemp(prefix=".model.stage2_", dir=str(tmp_path)))
             self._create_mini_model(stage2, with_bigrams=True, word="третье")
             cur_man = (out_dir / "manifest.json").read_bytes()
+            cur_uni = (out_dir / "unigrams.tsv.gz").read_bytes()
 
             def unsupported_exchange(_a, _b):
                 raise OSError(errno.ENOSYS, "no renameat2")
 
-            calls = {"n": 0}
+            def forbidden_rename(_src, _dst):
+                raise AssertionError("publish_staged_model must NOT fall back to non-atomic os.rename")
 
-            def failing_second_rename(src, dst):
-                calls["n"] += 1
-                if calls["n"] == 2:
-                    raise OSError("simulated fallback rename failure")
-                os.rename(src, dst)
-
-            with self.assertRaises(OSError):
+            with self.assertRaises(OSError) as ctx:
                 build_mod.publish_staged_model(
-                    stage2, out_dir, exchange_fn=unsupported_exchange, rename_fn=failing_second_rename
+                    stage2, out_dir, exchange_fn=unsupported_exchange, rename_fn=forbidden_rename
                 )
+            self.assertIn("RENAME_EXCHANGE", str(ctx.exception))
             self.assertEqual((out_dir / "manifest.json").read_bytes(), cur_man)
-            p_rb_ok = subprocess.run(
+            self.assertEqual((out_dir / "unigrams.tsv.gz").read_bytes(), cur_uni)
+            p_intact = subprocess.run(
                 [sys.executable, str(UPDATE_MANIFEST), "--model-dir", str(out_dir), "--check"],
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(p_rb_ok.returncode, 0, f"rolled-back fallback model failed --check: {p_rb_ok.stderr}")
+            self.assertEqual(p_intact.returncode, 0, f"existing model damaged after ENOSYS: {p_intact.stderr}")
 
 
 if __name__ == "__main__":
