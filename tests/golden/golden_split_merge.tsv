@@ -1,0 +1,57 @@
+# input<TAB>expected<TAB>category
+# 1->2 word splits (glued queries, prepositions, particles, long compounds)
+купитьтелефон	купить телефон	split_ecommerce_query
+незнаю как это сделать	не знаю как это сделать	split_bigram_ne
+этого небыло в списке	этого не было в списке	split_bigram_ne
+потомучто так проще	потому что так проще	split_bigram_conj
+вообщем все готово	в общем все готово	split_prep_vocalization
+вобщем задача решена	в общем задача решена	split_prep_v
+тоесть мы начинаем	то есть мы начинаем	split_bigram_to
+всмысле ты уверен	в смысле ты уверен	split_prep_v
+всвязи с ремонтом	в связи с ремонтом	split_prep_v
+вцелом результат хороший	в целом результат хороший	split_prep_v
+еслиб мы знали заранее	если б мы знали заранее	split_enclitic_particle
+ктож знал об этом	кто ж знал об этом	split_enclitic_particle
+тыж обещал позвонить	ты ж обещал позвонить	split_enclitic_particle
+профессиональнаякарьера растет	профессиональная карьера растет	split_long_pair
+хорошаяпогода на улице	хорошая погода на улице	split_long_pair
+Незнаю и КУПИТЬТЕЛЕФОН	Не знаю и КУПИТЬ ТЕЛЕФОН	split_case_preserved
+# Dictionary-verified hyphen insertion (OpenCorpora Layer-2 hyphenated forms)
+ктото звонил вечером	кто-то звонил вечером	hyphen_particle
+чтото пошло не так	что-то пошло не так	hyphen_particle
+както странно вышло	как-то странно вышло	hyphen_particle
+гдето рядом магазин	где-то рядом магазин	hyphen_particle
+когдато здесь был парк	когда-то здесь был парк	hyphen_particle
+почемуто не работает	почему-то не работает	hyphen_particle
+наконецто мы приехали	наконец-то мы приехали	hyphen_particle
+изза дождя отменили рейс	из-за дождя отменили рейс	hyphen_preposition
+изпод стола выбежал кот	из-под стола выбежал кот	hyphen_preposition
+полюбому нужно проверить	по-любому нужно проверить	hyphen_adverb
+помоему это правильно	по-моему это правильно	hyphen_adverb
+подругому не получится	по-другому не получится	hyphen_adverb
+понастоящему важный шаг	по-настоящему важный шаг	hyphen_adverb
+# 2->1 and 3->1 merges (fragmented words, bound particles, contextual merges)
+в ме сте мы справимся	вместе мы справимся	merge_3to1_fragments
+позовите кого нибудь сюда	позовите кого-нибудь сюда	merge_hyphen_nibud
+выберите какой нибудь вариант	выберите какой-нибудь вариант	merge_hyphen_nibud
+достал коробку из под стола	достал коробку из-под стола	merge_hyphen_iz_pod
+отменили встречу из за дождя	отменили встречу из-за дождя	merge_hyphen_iz_za
+мы пришли по тому что надо	мы пришли потому что надо	merge_bigram_potomu_chto
+автобус придет через пол часа	автобус придет через полчаса	merge_bigram_polchasa
+ни кого не было дома	никого не было дома	merge_zero_collocation
+# Contextual bigram reranking & conservative real-word disambiguation
+лампа 60 ват светит ярко	лампа 60 ватт светит ярко	context_numeric_unit
+в метал корпусе прочнее	в металл корпусе прочнее	context_prep_double_letter
+мы с ней в соре давно	мы с ней в ссоре давно	context_prep_double_letter
+много фотографи с поездки	много фотографий с поездки	context_bigram_rerank
+серию фотографи выложили вечером	серию фотографий выложили вечером	context_bigram_rerank
+показали 10 фотографи города	показали 10 фотографий города	context_bigram_rerank
+Подрбный отчет за квартал	Подробный отчет за квартал	context_bigram_rerank
+с рисунко в альбоме	с рисунком в альбоме	context_bigram_rerank
+страницы в контакти открыты	страницы в контакте открыты	context_bigram_rerank
+# Contrastive clean guards (must stay unchanged)
+он метал копье и купил вату	он метал копье и купил вату	contrastive_zero_harm
+по тому пути идти легче	по тому пути идти легче	contrastive_zero_harm
+что бы ни случилось в том месте	что бы ни случилось в том месте	contrastive_zero_harm
+приходить со сменной обувью	приходить со сменной обувью	contrastive_zero_harm
+выдал и ушел через час а бизнес а не хобби	выдал и ушел через час а бизнес а не хобби	contrastive_zero_harm

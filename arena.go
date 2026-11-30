@@ -28,9 +28,11 @@ type modelLoadLimits struct {
 	maxDecompressedBytes int64
 	maxUnigramEntries    int
 	maxValidWordEntries  int
+	maxBigramEntries     int
 	maxListEntries       int
 	maxArenaBytes        int
 	maxDeleteIndexBytes  int
+	maxBigramIndexBytes  int
 }
 
 var defaultModelLoadLimits = modelLoadLimits{
@@ -39,9 +41,11 @@ var defaultModelLoadLimits = modelLoadLimits{
 	maxDecompressedBytes: 128 << 20, // 128 MiB
 	maxUnigramEntries:    500_000,
 	maxValidWordEntries:  5_000_000,
+	maxBigramEntries:     2_000_000,
 	maxListEntries:       1_000_000,
 	maxArenaBytes:        64 << 20,  // 64 MiB
 	maxDeleteIndexBytes:  128 << 20, // 128 MiB
+	maxBigramIndexBytes:  64 << 20,  // 64 MiB
 }
 
 var activeLoadLimits = defaultModelLoadLimits

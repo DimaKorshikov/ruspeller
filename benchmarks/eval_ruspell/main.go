@@ -25,6 +25,7 @@ type evalOutput struct {
 	ModelVersion  string   `json:"model_version"`
 	Unigrams      int      `json:"unigrams"`
 	ValidWords    int      `json:"valid_words"`
+	Bigrams       int      `json:"bigrams"`
 	DeleteKeys    int      `json:"delete_keys"`
 	DiskMB        float64  `json:"disk_mb"`
 	LoadMS        float64  `json:"load_ms"`
@@ -76,6 +77,8 @@ func main() {
 	modelDir := flag.String("model", "model", "path to model directory")
 	profile := flag.String("profile", "safe", "safe | balanced")
 	mode := flag.String("mode", "fix", "fix | layout")
+	disableBigrams := flag.Bool("disable-bigrams", false, "disable contextual bigrams (for ablation)")
+	disableSegmentation := flag.Bool("disable-segmentation", false, "disable 1->2 split and 2->1 merge (for ablation)")
 	inputPath := flag.String("input", "", "JSON file containing array of strings")
 	outPath := flag.String("output", "", "JSON output path")
 	flag.Parse()
@@ -115,7 +118,11 @@ func main() {
 	runtime.ReadMemStats(&ms)
 	loadRSS := readProcKB("VmRSS")
 
-	opts := ruspell.Options{Profile: ruspell.ProfileSafe}
+	opts := ruspell.Options{
+		Profile:             ruspell.ProfileSafe,
+		DisableBigrams:      *disableBigrams,
+		DisableSegmentation: *disableSegmentation,
+	}
 	if *profile == "balanced" {
 		opts.Profile = ruspell.ProfileBalanced
 	}
@@ -152,6 +159,7 @@ func main() {
 		ModelVersion: st.ModelVersion,
 		Unigrams:     st.Unigrams,
 		ValidWords:   st.ValidWords,
+		Bigrams:      st.Bigrams,
 		DeleteKeys:   st.DeleteKeys,
 		DiskMB:       dirSizeMB(*modelDir),
 		LoadMS:       loadMS,

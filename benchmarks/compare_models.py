@@ -306,6 +306,49 @@ def run_python_worker(key: str, inputs_path: Path, out_path: Path) -> int:
         wps = (word_cnt / (elapsed_ms / 1000.0)) if elapsed_ms > 0 else 0.0
         meta = {"model": "No-Op (оставить ввод)", "status": "ok", "disk_mb": 0.0}
 
+    elif key == "symspell_compound":
+        from symspellpy import SymSpell
+
+        ss = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
+        uni_path = MODEL_DIR / "unigrams.tsv.gz"
+        with gzip.open(uni_path, "rt", encoding="utf-8") as f:
+            for line in f:
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                w, freq_s = s.split("\t", 1)
+                ss.create_dictionary_entry(w, int(freq_s))
+        bi_path = MODEL_DIR / "bigrams.tsv.gz"
+        disk_bytes = uni_path.stat().st_size
+        if bi_path.exists():
+            disk_bytes += bi_path.stat().st_size
+            with gzip.open(bi_path, "rt", encoding="utf-8") as f:
+                for line in f:
+                    s = line.strip()
+                    if not s or s.startswith("#"):
+                        continue
+                    parts = s.split("\t")
+                    if len(parts) >= 3 and parts[0] != "<num>" and parts[1] != "<num>":
+                        ss._bigrams[f"{parts[0]} {parts[1]}"] = int(parts[2])
+        disk_mb = disk_bytes / (1024 * 1024)
+        load_ms = (time.perf_counter() - t0) * 1000.0
+        load_rss = read_proc_mb("VmRSS")
+
+        t1 = time.perf_counter()
+        preds = []
+        for text in texts:
+            norm_s = text.lower().replace("ё", "е")
+            sugs = ss.lookup_compound(norm_s, max_edit_distance=2, transfer_casing=False)
+            preds.append(sugs[0].term if sugs else text)
+        elapsed_ms = (time.perf_counter() - t1) * 1000.0
+        peak_rss = read_proc_mb("VmHWM")
+        wps = (word_cnt / (elapsed_ms / 1000.0)) if elapsed_ms > 0 else 0.0
+        meta = {
+            "model": "symspellpy 6.10 LookupCompound (униграммы + биграммы ruspell)",
+            "status": "ok",
+            "disk_mb": round(disk_mb, 2),
+        }
+
     elif key in ("symspell_same_dict", "symspell_ru50k"):
         from symspellpy import SymSpell, Verbosity
 
@@ -456,22 +499,25 @@ def run_python_worker(key: str, inputs_path: Path, out_path: Path) -> int:
     return 0
 
 
-def run_ruspell_subprocess(eval_bin: Path, profile: str, mode: str, texts: list[str]) -> dict:
+def run_ruspell_subprocess(eval_bin: Path, profile: str, mode: str, texts: list[str], extra_flags: list[str] | None = None) -> dict:
     with tempfile.TemporaryDirectory() as td:
         in_p = Path(td) / "in.json"
         out_p = Path(td) / "out.json"
         in_p.write_text(json.dumps(texts, ensure_ascii=False), encoding="utf-8")
         env = dict(os.environ)
         env["GOMAXPROCS"] = "1"  # honest single-thread baseline
+        cmd = [
+            str(eval_bin),
+            "--model", str(MODEL_DIR),
+            "--profile", profile,
+            "--mode", mode,
+            "--input", str(in_p),
+            "--output", str(out_p),
+        ]
+        if extra_flags:
+            cmd.extend(extra_flags)
         proc = subprocess.run(
-            [
-                str(eval_bin),
-                "--model", str(MODEL_DIR),
-                "--profile", profile,
-                "--mode", mode,
-                "--input", str(in_p),
-                "--output", str(out_p),
-            ],
+            cmd,
             cwd=str(ROOT),
             env=env,
             capture_output=True,
@@ -623,11 +669,12 @@ def render_results_md(report: dict) -> str:
         if ov.get("ruspellru_train_test_overlap") is not None
         else "пересечение `RUSpellRU` с `train` не проверялось (файл `ruspellru_train.json` отсутствует)"
     )
+    bi_str = f", `bigrams={fmt_int(env['bigrams'])}`" if env.get("bigrams") else ""
     lines = [
         f"# Результаты бенчмарка `ruspell {env['ruspell_version']}`",
         "",
         f"> **Дата замера:** {report['date']} · **Оценщик:** `v{report.get('evaluator_version', EVALUATOR_VERSION)}` · **Среда:** `{env['cpu']}`, `{env['os']}`, Go `{env['go_version']}`, Python `{env['python_version']}` (`GOMAXPROCS=1` для однопоточного Go)",
-        f"> **Модель `ruspell`:** `model_version={env['model_version']}`, `unigrams={fmt_int(env['unigrams'])}`, `всего известных форм={fmt_int(env['valid_words'])}` (включая `unigrams`), `disk={env['disk_mb']:.2f} МиБ`, `HeapAlloc={env['heap_alloc_mb']:.1f} МиБ` (`{fmt_int(env['heap_objects'])}` объектов), `RSS после загрузки={env['load_rss_mb']:.1f} МиБ`, `пик RSS={env['peak_rss_mb']:.1f} МиБ`, `старт={env['load_ms']:.0f} мс`",
+        f"> **Модель `ruspell`:** `model_version={env['model_version']}`, `unigrams={fmt_int(env['unigrams'])}`, `всего известных форм={fmt_int(env['valid_words'])}` (включая `unigrams`){bi_str}, `disk={env['disk_mb']:.2f} МиБ`, `HeapAlloc={env['heap_alloc_mb']:.1f} МиБ` (`{fmt_int(env['heap_objects'])}` объектов), `RSS после загрузки={env['load_rss_mb']:.1f} МиБ`, `пик RSS={env['peak_rss_mb']:.1f} МиБ`, `старт={env['load_ms']:.0f} мс`",
         "",
         "## 1. Сводная таблица (единый пословный оценщик v2.0, изолированные подпроцессы)",
         "",
@@ -678,6 +725,24 @@ def render_results_md(report: dict) -> str:
             lines.append(
                 f"| {m['model']} | {ds_name} | {fmt_int(ds['total_words'])} | {fmt_int(ds['clean_words'])} | {fmt_int(ds['gold_edits'])} | "
                 f"{fmt_int(ds['tp'])} | {fmt_int(ds['wrong_fix_on_typo'])} | {fmt_int(ds['fn'])} | {fmt_int(ds['broken_clean'])} | {fmt_int(ds.get('extra_insertions', 0))} |"
+            )
+
+    if report.get("ablation"):
+        lines += [
+            "",
+            "## 2b. Пошаговая абляция вклада механизмов (`ProfileSafe`, одинаковые входы)",
+            "",
+            "| Конфигурация | `RUSpellRU` P / R / **F1** | `RUSpellRU` Broken | `MultidomainGold` P / R / **F1** | `Multidomain` Broken | Скорость (`слов/с`) |",
+            "|---|---|---:|---|---:|---:|",
+        ]
+        for step in report["ablation"]:
+            a1 = step["ruspellru"]
+            a2 = step["multidomain"]
+            lines.append(
+                f"| {step['label']} | {a1['precision']:.2f} / {a1['recall']:.2f} / **{a1['f1']:.2f}** | "
+                f"{a1['broken_rate_pct']:.3f}% ({a1['broken_clean']}) | "
+                f"{a2['precision']:.2f} / {a2['recall']:.2f} / **{a2['f1']:.2f}** | "
+                f"{a2['broken_rate_pct']:.3f}% ({a2['broken_clean']}) | {fmt_int(step['words_per_sec'])} |"
             )
 
     lines += [
@@ -867,17 +932,44 @@ def main() -> int:
             f"speed={res['words_per_sec']:,.0f} w/s RSS={res['load_rss_mb']:.1f}/{res['peak_rss_mb']:.1f} MB"
         )
 
+    # 3b. Step-by-step ablation on identical inputs (ProfileSafe)
+    ablation_out: list[dict] = []
+    ablation_steps = [
+        ("unigrams_only", "1. Только униграммы (без биграмм и сегментации)", ["--disable-bigrams", "--disable-segmentation"]),
+        ("plus_bigrams", "2. + Биграммы (реранкинг и контекст, без сегментации)", ["--disable-segmentation"]),
+        ("plus_segmentation", "3. + Сегментация (1→2, дефисы, 2→1/3→1 без биграммного реранкинга)", ["--disable-bigrams"]),
+        ("full_v020", f"4. Полный ruspell {ruspell_ver} (Safe)", []),
+    ]
+    for akey, alabel, aflags in ablation_steps:
+        print(f"[bench] Ablation {alabel}...")
+        ares = run_ruspell_subprocess(eval_bin, "safe", "fix", all_sources, extra_flags=aflags)
+        apreds = ares["predictions"]
+        as1 = score_predictions(ru_src, ru_gold, apreds[:n1])
+        as2 = score_predictions(md_src, md_gold, apreds[n1 : n1 + n2])
+        ablation_out.append({
+            "key": akey,
+            "label": alabel,
+            "words_per_sec": round(ares["words_per_sec"], 1),
+            "ruspellru": as1,
+            "multidomain": as2,
+        })
+        print(
+            f"  -> RUSpellRU P={as1['precision']} R={as1['recall']} F1={as1['f1']} Broken={as1['broken_rate_pct']}% | "
+            f"Multi P={as2['precision']} R={as2['recall']} F1={as2['f1']} Broken={as2['broken_rate_pct']}%"
+        )
+
     # 4. Run Python rivals in isolated subprocesses (or reuse unchanged external rivals if --reuse-rivals)
     cached_rivals: dict[str, dict] = {}
     if args.reuse_rivals and RESULTS_JSON.exists():
         prev = json.loads(RESULTS_JSON.read_text(encoding="utf-8"))
         if prev.get("evaluator_version") == EVALUATOR_VERSION and prev.get("dataset_sha256") == dataset_hashes:
             for m in prev.get("models", []):
-                if m.get("status") == "ok" and m.get("key") not in ("ruspell_safe", "ruspell_balanced", "symspell_same_dict"):
+                if m.get("status") == "ok" and m.get("key") not in ("ruspell_safe", "ruspell_balanced", "symspell_same_dict", "symspell_compound"):
                     cached_rivals[m["key"]] = m
 
     py_rivals = [
         ("noop", all_sources, 60),
+        ("symspell_compound", all_sources, 300),
         ("symspell_same_dict", all_sources, 120),
         ("symspell_ru50k", all_sources, 120),
         ("hunspell_ru", all_sources, 240),
@@ -1047,6 +1139,7 @@ def main() -> int:
             "model_version": ruspell_env_info.get("model_version", ""),
             "unigrams": ruspell_env_info.get("unigrams", 0),
             "valid_words": ruspell_env_info.get("valid_words", 0),
+            "bigrams": ruspell_env_info.get("bigrams", 0),
             "delete_keys": ruspell_env_info.get("delete_keys", 0),
             "disk_mb": round(ruspell_env_info.get("disk_mb", 0.0), 2),
             "load_ms": round(ruspell_env_info.get("load_ms", 0.0), 1),
@@ -1056,6 +1149,7 @@ def main() -> int:
             "peak_rss_mb": round(ruspell_env_info.get("peak_rss_mb", 0.0), 2),
         },
         "dataset_overlap": overlap_info,
+        "ablation": ablation_out,
         "layout_benchmark": layout_bench,
         "fix_clean_benchmark": fix_clean_bench,
         "models": models_out,

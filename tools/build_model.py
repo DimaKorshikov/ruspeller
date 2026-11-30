@@ -38,6 +38,9 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = ROOT / "model"
 
 CYR_RE = re.compile(r"^[а-я]{2,32}$")
+HYPH_RE = re.compile(r"^[а-я]{1,20}-[а-я]{1,20}$")
+SINGLE_RU_WORDS: frozenset[str] = frozenset({"в", "с", "к", "о", "у", "и", "а", "я"})
+BIGRAM_NUM_TOKEN = "<num>"
 
 # Explicit 64-step logarithmic quantization grid over [2, 10_000_000] (61 distinct discrete tiers).
 # Every published unigram frequency is mapped to its nearest log10 tier so raw corpus counts
@@ -120,6 +123,13 @@ MUST_BE_VALID = (
     "килобайт",
     "гигагерц",
     "электросамокат",
+    "кто-то",
+    "что-то",
+    "как-то",
+    "из-за",
+    "из-под",
+    "по-другому",
+    "по-настоящему",
 )
 
 # Extra curated SI/IT units (Unicode CLDR 49) & high-utility technical words
@@ -218,15 +228,21 @@ def load_word_set(path: Path) -> set[str]:
     return out
 
 
-def collect_all_clean_opencorpora(morph: pymorphy3.MorphAnalyzer) -> set[str]:
+def collect_all_clean_opencorpora(morph: pymorphy3.MorphAnalyzer) -> tuple[set[str], set[str]]:
     """Extract all canonical Russian inflected wordforms from OpenCorpora (pymorphy3-dicts-ru),
-    strictly excluding Erro (typo), Dist (distorted), and Abbr entries."""
+    strictly excluding Erro (typo), Dist (distorted), and Abbr entries.
+
+    Returns (plain_cyrillic_words, hyphenated_cyrillic_words).
+    """
     dic = morph.dictionary
     para_clean: dict[tuple[int, int], bool] = {}
     clean_words: set[str] = set()
+    clean_hyph: set[str] = set()
     for w, (pid, idx) in dic.words.iteritems():
         nw = norm_ru(w)
-        if not CYR_RE.match(nw):
+        is_plain = bool(CYR_RE.match(nw))
+        is_hyph = (not is_plain) and bool(HYPH_RE.match(nw))
+        if not is_plain and not is_hyph:
             continue
         key = (pid, idx)
         ok = para_clean.get(key)
@@ -235,8 +251,64 @@ def collect_all_clean_opencorpora(morph: pymorphy3.MorphAnalyzer) -> set[str]:
             ok = ("Erro" not in tag) and ("Dist" not in tag) and ("Abbr" not in tag)
             para_clean[key] = ok
         if ok:
-            clean_words.add(nw)
-    return clean_words
+            if is_plain:
+                clean_words.add(nw)
+            else:
+                clean_hyph.add(nw)
+    return clean_words, clean_hyph
+
+
+def load_filtered_bigrams(
+    path: Path,
+    allowed_words: set[str],
+    blacklist: set[str],
+    *,
+    min_count: int,
+    max_bigrams: int,
+) -> tuple[list[tuple[str, str, int]], int]:
+    """Load aggregated written-Russian bigram counts, strictly filtering both tokens
+    against the verified clean Russian vocabulary (+ single-letter prepositions/conjunctions
+    and the <num> placeholder) and snapping counts onto QUANT_LEVELS."""
+    opener = gzip.open if path.suffix == ".gz" else open
+    best: dict[tuple[str, str], int] = {}
+    rejected = 0
+    with opener(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = s.split("\t")
+            if len(parts) < 3:
+                continue
+            w1 = BIGRAM_NUM_TOKEN if parts[0] == BIGRAM_NUM_TOKEN else norm_ru(parts[0])
+            w2 = BIGRAM_NUM_TOKEN if parts[1] == BIGRAM_NUM_TOKEN else norm_ru(parts[1])
+            if w1 not in allowed_words or w2 not in allowed_words:
+                rejected += 1
+                continue
+            if w1 in blacklist or w2 in blacklist:
+                rejected += 1
+                continue
+            if w1 == BIGRAM_NUM_TOKEN and w2 == BIGRAM_NUM_TOKEN:
+                rejected += 1
+                continue
+            try:
+                c = int(parts[2])
+            except ValueError:
+                continue
+            if c < min_count:
+                continue
+            pair = (w1, w2)
+            if c > best.get(pair, 0):
+                best[pair] = c
+
+    ranked = sorted(best.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))[:max_bigrams]
+    quantized = [
+        (w1, w2, quantize_freq(min(QUANT_MAX_VALUE, c)))
+        for (w1, w2), c in ranked
+    ]
+    # Strictly ascending UTF-8 byte order on (w1, \x00, w2) for optimal gzip & O(1) uniqueness check in Go
+    quantized.sort(key=lambda item: (item[0].encode("utf-8"), item[1].encode("utf-8")))
+    return quantized, rejected
 
 
 def encode_front_coded(sorted_words: list[str]) -> bytes:
@@ -259,16 +331,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
+    parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
+    parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")
+    parser.add_argument("--min-bigram-count", type=int, default=20, help="Min raw corpus count for bigrams")
     parser.add_argument("--min-valid-count", type=int, default=2, help="Min corpus frequency for unigram candidates")
     parser.add_argument("--model-version", default=update_manifest.DEFAULT_MODEL_VERSION)
+    parser.add_argument("--engine-min-version", default=None, help="Override engine_min_version (auto: 0.2.0 when bigrams included, else 0.1.0)")
     parser.add_argument("--out-dir", type=Path, default=MODEL_DIR)
     args = parser.parse_args()
 
     morph = pymorphy3.MorphAnalyzer()
     print("[build_model] Extracting canonical OpenCorpora forms (excluding Erro/Dist/Abbr)...")
-    oc_clean = collect_all_clean_opencorpora(morph)
-    print(f"[build_model] Canonical OpenCorpora clean forms: {len(oc_clean):,}")
+    oc_clean, oc_hyph = collect_all_clean_opencorpora(morph)
+    print(f"[build_model] Canonical OpenCorpora clean forms: {len(oc_clean):,} plain + {len(oc_hyph):,} hyphenated")
 
     primary_raw = load_freq_file(args.freq_tsv)
     print(f"[build_model] Loaded primary raw frequencies: {len(primary_raw):,} tokens")
@@ -323,9 +399,9 @@ def main() -> int:
         print(f"[build_model] FAIL: non-quantized frequencies emitted: {bad_quant[:5]}", file=sys.stderr)
         return 1
 
-    # Layer 2: ALL clean canonical OpenCorpora forms + curated modern 2018-2026 forms + standard RU units/abbrevs
-    valid_only_set = (oc_clean | modern_words | set(BUILTIN_CLEAN_ABBREVS)) - unigram_set - blacklist
-    valid_only = sorted(valid_only_set)
+    # Layer 2: ALL clean canonical OpenCorpora forms (plain + hyphenated) + curated modern 2018-2026 forms + standard RU units/abbrevs
+    valid_only_set = (oc_clean | oc_hyph | modern_words | set(BUILTIN_CLEAN_ABBREVS)) - unigram_set - blacklist
+    valid_only = sorted(valid_only_set, key=lambda s: s.encode("utf-8"))
 
     # Run opposing sanity assertions BEFORE writing files
     all_known = unigram_set | valid_only_set
@@ -346,6 +422,7 @@ def main() -> int:
 
     uni_path = args.out_dir / "unigrams.tsv.gz"
     val_path = args.out_dir / "valid_words.fc.gz"
+    bi_path = args.out_dir / "bigrams.tsv.gz"
 
     def write_deterministic_gz(path: Path, payload: bytes) -> None:
         with path.open("wb") as raw_f:
@@ -355,6 +432,28 @@ def main() -> int:
     write_deterministic_gz(uni_path, "".join(f"{w}\t{freq}\n" for w, freq in unigrams).encode("utf-8"))
     write_deterministic_gz(val_path, encode_front_coded(valid_only))
 
+    bigrams: list[tuple[str, str, int]] = []
+    if args.bigrams_tsv and args.bigrams_tsv.exists():
+        bigram_vocab = all_known | set(SINGLE_RU_WORDS) | {BIGRAM_NUM_TOKEN}
+        bigrams, bi_rejected = load_filtered_bigrams(
+            args.bigrams_tsv,
+            bigram_vocab,
+            blacklist,
+            min_count=args.min_bigram_count,
+            max_bigrams=args.max_bigrams,
+        )
+        bad_bi_q = [c for _, _, c in bigrams if c not in allowed_set]
+        if bad_bi_q:
+            print(f"[build_model] FAIL: non-quantized bigram frequencies emitted: {bad_bi_q[:5]}", file=sys.stderr)
+            return 1
+        write_deterministic_gz(
+            bi_path,
+            "".join(f"{w1}\t{w2}\t{c}\n" for w1, w2, c in bigrams).encode("utf-8"),
+        )
+        print(f"[build_model] Quantized clean bigrams: {len(bigrams):,} (rejected non-vocab pairs: {bi_rejected:,})")
+    elif bi_path.exists():
+        bi_path.unlink()
+
     import importlib.metadata
 
     try:
@@ -362,15 +461,21 @@ def main() -> int:
     except Exception:
         dict_pkg_ver = "2.4.417150.4580142"
 
+    file_licenses = {
+        "unigrams.tsv.gz": "CC-BY-SA-3.0",
+        "valid_words.fc.gz": "CC-BY-SA-3.0",
+    }
+    if bigrams:
+        file_licenses["bigrams.tsv.gz"] = "CC-BY-SA-3.0"
+
+    engine_min_ver = args.engine_min_version or ("0.2.0" if bigrams else update_manifest.DEFAULT_ENGINE_MIN_VERSION)
+
     provenance = {
         "code_license": "MIT",
         "model_data_license": "CC-BY-SA-3.0",
         "model_data_license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
         "third_party_licenses_file": "THIRD_PARTY_LICENSES",
-        "file_licenses": {
-            "unigrams.tsv.gz": "CC-BY-SA-3.0",
-            "valid_words.fc.gz": "CC-BY-SA-3.0",
-        },
+        "file_licenses": file_licenses,
         "upstream_sources": [
             {
                 "name": "OpenCorpora via pymorphy3-dicts-ru",
@@ -378,7 +483,7 @@ def main() -> int:
                 "license": "CC-BY-SA-3.0",
                 "url": "https://opencorpora.org/",
                 "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
-                "transformations": "Extracted canonical lowercase Cyrillic wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries",
+                "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries",
             },
             {
                 "name": "rulemma curated modern Russian 2018-2026 lexicon",
@@ -395,10 +500,10 @@ def main() -> int:
                 "transformations": "Selected Russian SI/IT unit forms and standard abbreviations",
             },
             {
-                "name": "Aggregated anonymized written-Russian frequency counts",
+                "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
                 "version": args.model_version,
                 "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
-                "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary and quantized onto 64-step log10 grid",
+                "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid",
             },
         ],
         "quantization": {
@@ -412,12 +517,13 @@ def main() -> int:
         "valid_words_encoding": "front-coded-v1 (gzip-9)",
         "anti_typo_check": f"verified 0/{len(MUST_NOT_BE_VALID)} forbidden typos present; {len(MUST_BE_VALID)}/{len(MUST_BE_VALID)} required valid forms present",
         "max_unigrams": args.max_unigrams,
+        "max_bigrams": len(bigrams),
         "min_valid_count": args.min_valid_count,
     }
     manifest = update_manifest.build_manifest(
         args.out_dir,
         model_version=args.model_version,
-        engine_min_version=update_manifest.DEFAULT_ENGINE_MIN_VERSION,
+        engine_min_version=engine_min_ver,
         provenance=provenance,
     )
     (args.out_dir / "manifest.json").write_text(
@@ -426,10 +532,12 @@ def main() -> int:
 
     uni_kb = uni_path.stat().st_size / 1024
     val_kb = val_path.stat().st_size / 1024
+    bi_kb = bi_path.stat().st_size / 1024 if bi_path.exists() else 0.0
     print(
         f"[build_model] DONE: unigrams={len(unigrams):,} ({uni_kb:.1f} KB), "
         f"valid_words={len(valid_only):,} ({val_kb:.1f} KB), "
-        f"total={(uni_kb + val_kb)/1024:.2f} MB"
+        f"bigrams={len(bigrams):,} ({bi_kb:.1f} KB), "
+        f"total={(uni_kb + val_kb + bi_kb)/1024:.2f} MiB"
     )
     return 0
 

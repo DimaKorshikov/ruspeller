@@ -41,6 +41,19 @@ EXPECTED_GO_OUTPUTS = {
         "-> купить макита и болгарка по цене 15000 руб",
         "-> вайбовые видосы про промпты и нейросети",
     ],
+    "05_cli_and_segmentation": [
+        "500000 bigrams",
+        "-> купить телефон и в общем не знаю",
+        "-> кто-то позвонил из-за дождя",
+        "-> вместе потому что кого-нибудь нет",
+        "-> лампа 60 ватт и купить вату",
+        "-> в металл корпусе и он метал копье",
+        "-> много фотографий и 10 фотографий",
+        "Contrast Safe    : Кто заменит Деппа в МГИМО, никада не поздно",
+        "Contrast Balanced: Кто заменит Депо в МИМО, никогда не поздно",
+        '"kind":"split"',
+        '"kind":"merge"',
+    ],
 }
 
 
@@ -72,6 +85,36 @@ class TestPublicExamples(unittest.TestCase):
                         proc.stdout,
                         f"{d.name} stdout missing expected snippet {needle!r}:\n{proc.stdout}",
                     )
+
+    def test_cli_streaming_example(self) -> None:
+        go_bin = shutil.which("go") or str(Path.home() / ".local" / "bin" / "go")
+        if not Path(go_bin).exists():
+            self.skipTest("go binary not available")
+        # Verify CLI version, layout, check --json, and ordered multi-worker tsv
+        p_ver = subprocess.run([go_bin, "run", "./cmd/ruspell", "version"], cwd=str(ROOT), capture_output=True, text=True)
+        self.assertEqual(p_ver.returncode, 0, p_ver.stderr)
+        self.assertIn("ruspell ", p_ver.stdout)
+
+        p_lay = subprocess.run(
+            [go_bin, "run", "./cmd/ruspell", "layout"],
+            cwd=str(ROOT),
+            input="ghbdtn vbh\nруддщ цщкдв\n",
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p_lay.returncode, 0, p_lay.stderr)
+        self.assertEqual(p_lay.stdout, "привет мир\nhello world\n")
+
+        tsv_in = "1\tкупитьтелефон\n2\tлампа 60 ват\n3\tв ме сте\n"
+        p_tsv = subprocess.run(
+            [go_bin, "run", "./cmd/ruspell", "tsv", "--model", "model", "--col", "1", "--workers", "2"],
+            cwd=str(ROOT),
+            input=tsv_in,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p_tsv.returncode, 0, p_tsv.stderr)
+        self.assertEqual(p_tsv.stdout, "1\tкупить телефон\n2\tлампа 60 ватт\n3\tвместе\n")
 
     def test_python_examples_run_when_present(self) -> None:
         py_scripts = sorted(EXAMPLES_DIR.glob("[0-9][0-9]_*/main.py"))

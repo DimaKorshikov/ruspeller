@@ -37,6 +37,7 @@ type loaderState struct {
 	pendingManifest *Manifest
 	pendingUnigrams map[string]uint32
 	pendingValidSet *compactValidSet
+	pendingBigrams  *compactBigramTable
 	pendingLoaded   map[string]bool
 }
 
@@ -190,7 +191,7 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 	if manifest != nil {
 		for key, fname := range manifest.Files {
 			switch key {
-			case "unigrams", "valid_words", "whitelist", "overrides":
+			case "unigrams", "valid_words", "bigrams", "whitelist", "overrides":
 			default:
 				raw, err := readFSFileLimited(fsys, fname, limits.maxCompressedBytes)
 				if err != nil {
@@ -245,6 +246,27 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 		loadedAny = true
 	}
 
+	var bigramTable *compactBigramTable
+	if fname, raw, ok, err := readDeclaredOrFallback("bigrams", []string{"bigrams.tsv.gz", "bigrams.tsv"}); err != nil {
+		return nil, err
+	} else if ok {
+		maxEnt := limits.maxBigramEntries
+		if manifest != nil {
+			if exp, has := manifest.Counts["bigrams"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+		}
+		bt, bRawCnt, bUniqueCnt, err := parseBigramTable(raw, maxEnt, limits)
+		if err != nil {
+			return nil, fmt.Errorf("ruspell: parse %s: %w", fname, err)
+		}
+		if err := verifyManifestCount(manifest, "bigrams", bRawCnt, bUniqueCnt); err != nil {
+			return nil, err
+		}
+		bigramTable = bt
+		loadedAny = true
+	}
+
 	if fname, raw, ok, err := readDeclaredOrFallback("whitelist", []string{"whitelist.tsv.gz", "whitelist.tsv"}); err != nil {
 		return nil, err
 	} else if ok {
@@ -290,11 +312,16 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 	}
 
 	var builtModel *unigramModel
-	if len(unigrams) > 0 || validSet != nil {
+	if len(unigrams) > 0 || validSet != nil || bigramTable != nil {
 		var err error
-		builtModel, err = buildUnigramModelWithValidSetChecked(unigrams, validSet, limits)
-		if err != nil {
-			return nil, err
+		if len(unigrams) > 0 || validSet != nil {
+			builtModel, err = buildUnigramModelWithValidSetChecked(unigrams, validSet, limits)
+			if err != nil {
+				return nil, err
+			}
+			builtModel.bigrams = bigramTable
+		} else {
+			builtModel = &unigramModel{bigrams: bigramTable}
 		}
 		if manifest != nil {
 			if _, declared := manifest.Files["unigrams"]; declared {
@@ -303,7 +330,7 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 				}
 			}
 		}
-		if len(unigrams) > 5000 || (validSet != nil && validSet.Len() > 10000) {
+		if len(unigrams) > 5000 || (validSet != nil && validSet.Len() > 10000) || (bigramTable != nil && bigramTable.Len() > 10000) {
 			unigrams = nil
 			runtime.GC()
 			debug.FreeOSMemory()
@@ -324,7 +351,8 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 // consistent (model, manifest) snapshot remains completely untouched.
 //
 // Supported names: "manifest.json", "unigrams.tsv", "unigrams.tsv.gz",
-// "valid_words.fc", "valid_words.fc.gz", "valid_words.tsv", "valid_words.tsv.gz".
+// "valid_words.fc", "valid_words.fc.gz", "valid_words.tsv", "valid_words.tsv.gz",
+// "bigrams.tsv", "bigrams.tsv.gz".
 func (e *Engine) LoadTable(name string, data []byte) error {
 	if e == nil {
 		return errors.New("ruspell: nil engine")
@@ -353,13 +381,14 @@ func (e *Engine) LoadTable(name string, data []byte) error {
 		}
 		// Validate that every declared file in manifest.json is supported by LoadTable
 		for key := range m.Files {
-			if key != "unigrams" && key != "valid_words" {
+			if key != "unigrams" && key != "valid_words" && key != "bigrams" {
 				return fmt.Errorf("ruspell: LoadTable staged manifest contains unsupported table key %q", key)
 			}
 		}
 		e.loader.pendingManifest = m
 		e.loader.pendingUnigrams = nil
 		e.loader.pendingValidSet = nil
+		e.loader.pendingBigrams = nil
 		e.loader.pendingLoaded = make(map[string]bool, len(m.Files))
 		return nil
 
@@ -368,6 +397,9 @@ func (e *Engine) LoadTable(name string, data []byte) error {
 
 	case "valid_words.fc", "valid_words.fc.gz", "valid_words.tsv", "valid_words.tsv.gz":
 		return e.loadTableLocked("valid_words", base, data, curModel, curManifest, limits)
+
+	case "bigrams.tsv", "bigrams.tsv.gz":
+		return e.loadTableLocked("bigrams", base, data, curModel, curManifest, limits)
 
 	default:
 		return fmt.Errorf("ruspell: unknown table %q", name)
@@ -421,6 +453,20 @@ func (e *Engine) loadTableLocked(key, base string, data []byte, curModel *unigra
 			}
 			e.loader.pendingValidSet = vs
 			e.loader.pendingLoaded["valid_words"] = true
+		case "bigrams":
+			maxEnt := limits.maxBigramEntries
+			if exp, has := pm.Counts["bigrams"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+			bt, bRawCnt, bUniqueCnt, err := parseBigramTable(data, maxEnt, limits)
+			if err != nil {
+				return fmt.Errorf("ruspell: parse %s: %w", base, err)
+			}
+			if err := verifyManifestCount(pm, "bigrams", bRawCnt, bUniqueCnt); err != nil {
+				return err
+			}
+			e.loader.pendingBigrams = bt
+			e.loader.pendingLoaded["bigrams"] = true
 		}
 
 		// Commit atomically ONLY when every declared file in pendingManifest has been loaded
@@ -432,8 +478,15 @@ func (e *Engine) loadTableLocked(key, base string, data []byte, curModel *unigra
 				if err != nil {
 					return err
 				}
-			} else if e.loader.pendingValidSet != nil {
-				nextModel = &unigramModel{validSet: e.loader.pendingValidSet}
+				if err := verifyManifestCount(pm, "unigrams", nextModel.unigramCnt, nextModel.unigramCnt); err != nil {
+					return err
+				}
+				nextModel.bigrams = e.loader.pendingBigrams
+			} else if e.loader.pendingValidSet != nil || e.loader.pendingBigrams != nil {
+				nextModel = &unigramModel{
+					validSet: e.loader.pendingValidSet,
+					bigrams:  e.loader.pendingBigrams,
+				}
 			}
 			e.snap.Store(&engineSnapshot{
 				model:    nextModel,
@@ -442,6 +495,7 @@ func (e *Engine) loadTableLocked(key, base string, data []byte, curModel *unigra
 			e.loader.pendingManifest = nil
 			e.loader.pendingUnigrams = nil
 			e.loader.pendingValidSet = nil
+			e.loader.pendingBigrams = nil
 			e.loader.pendingLoaded = nil
 		}
 		return nil
@@ -479,13 +533,21 @@ func (e *Engine) loadTableLocked(key, base string, data []byte, curModel *unigra
 			}
 		}
 		var existingValidSet *compactValidSet
+		var existingBigrams *compactBigramTable
 		if curModel != nil {
 			existingValidSet = curModel.validSet
+			existingBigrams = curModel.bigrams
 		}
 		nextModel, err := buildUnigramModelWithValidSetChecked(u, existingValidSet, limits)
 		if err != nil {
 			return err
 		}
+		if strictAgainstActive {
+			if err := verifyManifestCount(curManifest, "unigrams", nextModel.unigramCnt, nextModel.unigramCnt); err != nil {
+				return err
+			}
+		}
+		nextModel.bigrams = existingBigrams
 		e.snap.Store(&engineSnapshot{
 			model:    nextModel,
 			manifest: curManifest,
@@ -514,11 +576,47 @@ func (e *Engine) loadTableLocked(key, base string, data []byte, curModel *unigra
 				words:      curModel.words,
 				deletes:    curModel.deletes,
 				validSet:   vs,
+				bigrams:    curModel.bigrams,
 				unigramCnt: curModel.unigramCnt,
 				maxFreq:    curModel.maxFreq,
 			}
 		} else {
 			nextModel = &unigramModel{validSet: vs}
+		}
+		e.snap.Store(&engineSnapshot{
+			model:    nextModel,
+			manifest: curManifest,
+		})
+		return nil
+
+	case "bigrams":
+		maxEnt := limits.maxBigramEntries
+		if strictAgainstActive {
+			if exp, has := curManifest.Counts["bigrams"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+		}
+		bt, bRawCnt, bUniqueCnt, err := parseBigramTable(data, maxEnt, limits)
+		if err != nil {
+			return fmt.Errorf("ruspell: parse %s: %w", base, err)
+		}
+		if strictAgainstActive {
+			if err := verifyManifestCount(curManifest, "bigrams", bRawCnt, bUniqueCnt); err != nil {
+				return err
+			}
+		}
+		var nextModel *unigramModel
+		if curModel != nil {
+			nextModel = &unigramModel{
+				words:      curModel.words,
+				deletes:    curModel.deletes,
+				validSet:   curModel.validSet,
+				bigrams:    bt,
+				unigramCnt: curModel.unigramCnt,
+				maxFreq:    curModel.maxFreq,
+			}
+		} else {
+			nextModel = &unigramModel{bigrams: bt}
 		}
 		e.snap.Store(&engineSnapshot{
 			model:    nextModel,
@@ -899,6 +997,7 @@ func (e *Engine) Stats() Stats {
 		if m := snap.model; m != nil {
 			st.ValidWords = m.totalValidCount()
 			st.Unigrams = m.unigramCnt
+			st.Bigrams = m.bigrams.Len()
 			if m.deletes != nil {
 				st.DeleteKeys = m.deletes.keys
 			}
@@ -926,6 +1025,8 @@ func (e *Engine) FixLayout(text string) string {
 	opts := e.opts
 	opts.DisableLayout = false
 	opts.DisableTypos = true
+	opts.DisableBigrams = true
+	opts.DisableSegmentation = true
 	opts.DisableOverrides = true
 	return e.CheckWithOptions(text, opts).Corrected
 }
@@ -1047,18 +1148,30 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 
 	var corrections []Correction
 	var prevNormWord string
+	var prevCtxWord string
 	var prevEndByte int
 
-	for i, tok := range tokens {
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
 		norm := normalizeKey(tok.Text)
 		atSentenceStart := i == 0
+		hasPlainLeftGap := false
 		if i > 0 {
 			gap := text[tokens[i-1].ByteEnd:tok.ByteStart]
+			hasPlainLeftGap = isPlainSpaceBetween(text, tokens[i-1], tok)
 			prevTxt := tokens[i-1].Text
 			prevEndedSent := len(prevTxt) > 0 && (prevTxt[len(prevTxt)-1] == '.' || prevTxt[len(prevTxt)-1] == '!' || prevTxt[len(prevTxt)-1] == '?')
 			if prevEndedSent || hasClauseBoundary(gap) || strings.ContainsAny(gap, "«\"„“") {
 				atSentenceStart = true
 			}
+		}
+		prevCtx := ""
+		if hasPlainLeftGap {
+			prevCtx = prevCtxWord
+		}
+		nextCtx := ""
+		if i+1 < len(tokens) && isPlainSpaceBetween(text, tok, tokens[i+1]) {
+			nextCtx = normalizeContextToken(tokens[i+1].Text)
 		}
 
 		// 1. Deterministic user overrides (highest priority, skipped during FixLayout)
@@ -1081,6 +1194,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 						Candidates: []string{styled},
 					})
 					prevNormWord = normalizeKey(styled)
+					prevCtxWord = normalizeContextToken(styled)
 					prevEndByte = tok.ByteEnd
 					continue
 				}
@@ -1106,6 +1220,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					Candidates: nil,
 				})
 				prevNormWord = norm
+				prevCtxWord = normalizeContextToken(tok.Text)
 				prevEndByte = tok.ByteEnd
 				continue
 			}
@@ -1122,7 +1237,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 
 			// If EN->RU converted Cyrillic word ALSO has a typo and model is loaded, refine it!
 			if !opts.DisableTypos && model != nil && isPureCyrillicWord(fixed) && !model.isValid(normalizeKey(fixed)) {
-				if cands, conf, tied := model.suggestTypo(fixed, opts); len(cands) > 0 && conf >= 0.78 && !(opts.Profile == ProfileSafe && tied) {
+				if cands, conf, tied := model.suggestTypoWithContext(fixed, prevCtx, nextCtx, opts); len(cands) > 0 && conf >= 0.78 && !(opts.Profile == ProfileSafe && tied) {
 					fixed = preserveCase(fixed, cands[0].Word)
 				}
 			}
@@ -1142,23 +1257,56 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 				Candidates: []string{fixed},
 			})
 			prevNormWord = normalizeKey(fixed)
+			prevCtxWord = normalizeContextToken(fixed)
 			prevEndByte = tok.ByteEnd
 			continue
 		}
 
-		// 4. Zero-Harm guardrails before typo editing
+		// 4. Zero-Harm guardrails before segmentation and typo editing
 		if opts.DisableTypos || model == nil {
 			prevNormWord = norm
+			prevCtxWord = normalizeContextToken(tok.Text)
 			prevEndByte = tok.ByteEnd
 			continue
 		}
-		if e.isProtected(tok, opts, model) != protectNone {
+
+		// 4a. Safe 3->1 / 2->1 merge for fragmented words and bound hyphen particles
+		if !opts.DisableSegmentation && !opts.ByWords && i+1 < len(tokens) && !layoutDecs[i+1].convert {
+			if mp, ok := e.tryMergeTokens(model, tokens, i, text, prevCtx, opts, textHasLower, atSentenceStart); ok {
+				lastTok := tokens[i+mp.spanTokens-1]
+				spanWord := text[tok.ByteStart:lastTok.ByteEnd]
+				corrections = append(corrections, Correction{
+					Code:       ErrorUnknownWord,
+					Kind:       KindMerge,
+					Pos:        tok.RunePos,
+					Row:        tok.Row,
+					Col:        tok.Col,
+					Len:        len([]rune(spanWord)),
+					ByteStart:  tok.ByteStart,
+					ByteEnd:    lastTok.ByteEnd,
+					Word:       spanWord,
+					Corrected:  mp.corrected,
+					Confidence: mp.confidence,
+					Candidates: []string{mp.corrected},
+				})
+				prevNormWord = normalizeKey(mp.corrected)
+				prevCtxWord = normalizeContextToken(mp.corrected)
+				prevEndByte = lastTok.ByteEnd
+				i += mp.spanTokens - 1
+				continue
+			}
+		}
+
+		prot := e.isProtected(tok, opts, model)
+		if prot != protectNone && prot != protectValidWord {
 			prevNormWord = norm
+			prevCtxWord = normalizeContextToken(tok.Text)
 			prevEndByte = tok.ByteEnd
 			continue
 		}
 		if !isPureCyrillicWord(tok.Text) {
 			prevNormWord = norm
+			prevCtxWord = normalizeContextToken(tok.Text)
 			prevEndByte = tok.ByteEnd
 			continue
 		}
@@ -1166,24 +1314,148 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		// 1) Mixed internal case ("опереЖУ", "МакБук") — stylistic stress or CamelCase name
 		if hasMixedInternalCase(tok.Text) {
 			prevNormWord = norm
+			prevCtxWord = normalizeContextToken(tok.Text)
 			prevEndByte = tok.ByteEnd
 			continue
 		}
 		// 2) Mid-sentence TitleCase word in ProfileSafe — proper noun / surname / brand
 		if opts.Profile == ProfileSafe && !atSentenceStart && isTitleCaseWord(tok.Text) {
 			prevNormWord = norm
+			prevCtxWord = normalizeContextToken(tok.Text)
 			prevEndByte = tok.ByteEnd
 			continue
 		}
 		// 3) Short ALL-CAPS acronym (2..5 runes) inside normal mixed-case text ("РГБ", "МФЦ", "ФНС")
 		if opts.Profile == ProfileSafe && textHasLower && isAllUpperLetters(tok.Text) && tok.RuneLen <= 5 {
 			prevNormWord = norm
+			prevCtxWord = normalizeContextToken(tok.Text)
 			prevEndByte = tok.ByteEnd
 			continue
 		}
 
-		// 5. Flat-arena SymSpell + Noisy Channel typo correction
-		cands, conf, tied := model.suggestTypo(tok.Text, opts)
+		// 5. Conservative real-word contextual disambiguation for rare Layer-2 valid forms
+		// (e.g. "лампа 60 ват" -> "лампа 60 ватт", "в метал корпусе" -> "в металл корпусе")
+		if prot == protectValidWord {
+			if rcands, rconf := model.suggestRealWordContext(tok.Text, prevCtx, nextCtx, opts); len(rcands) > 0 {
+				styled := preserveCase(tok.Text, rcands[0].Word)
+				if styled != tok.Text {
+					corrections = append(corrections, Correction{
+						Code:       ErrorUnknownWord,
+						Kind:       KindTypo,
+						Pos:        tok.RunePos,
+						Row:        tok.Row,
+						Col:        tok.Col,
+						Len:        tok.RuneLen,
+						ByteStart:  tok.ByteStart,
+						ByteEnd:    tok.ByteEnd,
+						Word:       tok.Text,
+						Corrected:  styled,
+						Confidence: rconf,
+						Candidates: []string{styled},
+						Details:    rcands,
+					})
+					prevNormWord = normalizeKey(styled)
+					prevCtxWord = normalizeContextToken(styled)
+					prevEndByte = tok.ByteEnd
+					continue
+				}
+			}
+			prevNormWord = norm
+			prevCtxWord = normalizeContextToken(tok.Text)
+			prevEndByte = tok.ByteEnd
+			continue
+		}
+
+		// 6. Flat-arena SymSpell + contextual bigram reranking + 1->2 split / hyphen segmentation
+		cands, conf, tied := model.suggestTypoWithContext(tok.Text, prevCtx, nextCtx, opts)
+
+		var hyphCand Candidate
+		hasHyph := false
+		var splitCand splitCandidate
+		hasSplit := false
+		if !opts.DisableSegmentation && !strings.ContainsRune(norm, '-') {
+			hyphCand, hasHyph = model.suggestHyphenInsertion(norm)
+			splitCand, hasSplit = model.suggestSplit(norm, prevCtx, nextCtx, opts)
+		}
+
+		// 6a. Prefer dictionary-verified missing hyphen ("ктото" -> "кто-то", "изза" -> "из-за")
+		// over distant 1-word edits ("ктото" -> "киото").
+		if hasHyph && (len(cands) == 0 || cands[0].Cost >= 0.50) {
+			styled := preserveCase(tok.Text, hyphCand.Word)
+			corrections = append(corrections, Correction{
+				Code:       ErrorUnknownWord,
+				Kind:       KindTypo,
+				Pos:        tok.RunePos,
+				Row:        tok.Row,
+				Col:        tok.Col,
+				Len:        tok.RuneLen,
+				ByteStart:  tok.ByteStart,
+				ByteEnd:    tok.ByteEnd,
+				Word:       tok.Text,
+				Corrected:  styled,
+				Confidence: 0.94,
+				Candidates: []string{styled},
+				Details:    []Candidate{hyphCand},
+			})
+			prevNormWord = normalizeKey(styled)
+			prevCtxWord = normalizeContextToken(styled)
+			prevEndByte = tok.ByteEnd
+			continue
+		}
+
+		// 6b. Prefer high-confidence 1->2 split ("купитьтелефон" -> "купить телефон",
+		// "вобщем"/"вообщем" -> "в общем", "незнаю" -> "не знаю") when no close 1-word typo beats it.
+		chooseSplit := false
+		if hasSplit {
+			if len(cands) == 0 {
+				chooseSplit = true
+			} else if splitCand.hasBigram && cands[0].Cost >= 0.85 {
+				chooseSplit = true
+			} else if splitCand.hasBigram && splitCand.bigramCnt >= 500 && splitCand.score > cands[0].Score+0.5 {
+				chooseSplit = true
+			} else if !splitCand.hasBigram && cands[0].Cost >= 1.05 && splitCand.score > cands[0].Score {
+				chooseSplit = true
+			}
+		}
+		if chooseSplit {
+			styled := preserveCase(tok.Text, splitCand.combined)
+			sConf := 0.90
+			if splitCand.hasBigram {
+				sConf = 0.94
+			}
+			sList := []string{styled}
+			for _, c := range cands {
+				if len(sList) >= opts.maxCandidates() {
+					break
+				}
+				sList = append(sList, preserveCase(tok.Text, c.Word))
+			}
+			corrections = append(corrections, Correction{
+				Code:       ErrorUnknownWord,
+				Kind:       KindSplit,
+				Pos:        tok.RunePos,
+				Row:        tok.Row,
+				Col:        tok.Col,
+				Len:        tok.RuneLen,
+				ByteStart:  tok.ByteStart,
+				ByteEnd:    tok.ByteEnd,
+				Word:       tok.Text,
+				Corrected:  styled,
+				Confidence: sConf,
+				Candidates: sList,
+				Details: []Candidate{{
+					Word:  splitCand.combined,
+					Cost:  splitCand.cost,
+					Score: splitCand.score,
+					Freq:  splitCand.bigramCnt,
+				}},
+			})
+			prevNormWord = normalizeKey(splitCand.w2)
+			prevCtxWord = normalizeContextToken(splitCand.w2)
+			prevEndByte = tok.ByteEnd
+			continue
+		}
+
 		if len(cands) > 0 {
 			sList := make([]string, len(cands))
 			for ci, c := range cands {
@@ -1212,12 +1484,14 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					Details:    cands,
 				})
 				prevNormWord = normalizeKey(topStyled)
+				prevCtxWord = normalizeContextToken(topStyled)
 				prevEndByte = tok.ByteEnd
 				continue
 			}
 		}
 
 		prevNormWord = norm
+		prevCtxWord = normalizeContextToken(tok.Text)
 		prevEndByte = tok.ByteEnd
 	}
 

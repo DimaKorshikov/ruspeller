@@ -21,11 +21,13 @@ const (
 )
 
 // unigramModel holds the immutable pointer-free unigram table, prefix SymSpell
-// delete-index, and 48-bit radix valid-word set (for millions of protected forms).
+// delete-index, 48-bit radix valid-word set (for millions of protected forms),
+// and optional pointer-free quantized bigram table.
 type unigramModel struct {
 	words      *compactWordTable
 	deletes    *compactDeleteIndex
 	validSet   *compactValidSet
+	bigrams    *compactBigramTable
 	unigramCnt int
 	maxFreq    uint32
 }
@@ -344,14 +346,19 @@ func collectPrefixDeleteHashes(word string, maxEdit, prefixLen int, rBuf *[]rune
 	return out
 }
 
-// suggestTypo queries the flat-arena SymSpell index and ranks candidates via Noisy Channel:
-//
-//	score(w) = log10(freq(w) + 1) - lambda * WeightedEditCost(query, w)
-//
-// Returns (candidates, confidence, tied). Known valid words are always preserved in v0.1
-// (unigram-only mode) regardless of profile. Confidence is computed before MaxCandidates
-// truncation so output limits never alter scoring decisions.
+// suggestTypo queries the flat-arena SymSpell index without neighbor context.
 func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, float64, bool) {
+	return m.suggestTypoWithContext(word, "", "", opts)
+}
+
+// suggestTypoWithContext queries the flat-arena SymSpell index and ranks candidates via Noisy Channel:
+//
+//	score(w) = log10(freq(w) + 1) - lambda * WeightedEditCost(query, w) + bigramContextBonus(prev, w, next)
+//
+// Returns (candidates, confidence, tied). Known valid words are preserved here (contextual
+// real-word disambiguation is handled separately by suggestRealWordContext). Confidence is
+// computed before MaxCandidates truncation so output limits never alter scoring decisions.
+func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opts Options) ([]Candidate, float64, bool) {
 	if m == nil || m.words == nil || m.deletes == nil || m.unigramCnt == 0 {
 		return nil, 0, false
 	}
@@ -365,7 +372,7 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 		return nil, 0, false
 	}
 
-	// Known valid word (in unigrams OR 3M+ validSet): never alter without a contextual LM.
+	// Known valid word (in unigrams OR 3M+ validSet): never alter in OOV typo search.
 	if m.isValid(q) {
 		return nil, 0, false
 	}
@@ -395,6 +402,8 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 	if opts.Profile == ProfileBalanced {
 		lambda = 3.2
 	}
+
+	useCtx := !opts.DisableBigrams && !opts.ByWords && m.bigrams != nil && (prevCtx != "" || nextCtx != "")
 
 	// Length-scaled Zero-Harm cost budgets for rawD=1 vs rawD=2:
 	// Short words tolerate only high-probability phonetic/keyboard/double edits;
@@ -456,6 +465,9 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 				continue
 			}
 			score := math.Log10(float64(freq)+1.0) - lambda*cost
+			if useCtx {
+				score += m.bigramContextBonus(prevCtx, candWord, nextCtx, freq)
+			}
 			cands = append(cands, Candidate{
 				Word:  candWord,
 				Cost:  cost,

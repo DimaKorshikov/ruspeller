@@ -77,6 +77,12 @@ type Options struct {
 	// DisableTypos turns off SymSpell typo correction.
 	DisableTypos bool
 
+	// DisableBigrams turns off contextual bigram reranking and real-word disambiguation.
+	DisableBigrams bool
+
+	// DisableSegmentation turns off 1->2 word splitting, hyphen insertion, and 2->1 merging.
+	DisableSegmentation bool
+
 	// DisableOverrides skips user WithOverrides replacements (used internally by FixLayout).
 	DisableOverrides bool
 
@@ -167,6 +173,7 @@ type Result struct {
 type Stats struct {
 	ValidWords   int    `json:"valid_words"`
 	Unigrams     int    `json:"unigrams"`
+	Bigrams      int    `json:"bigrams,omitempty"`
 	DeleteKeys   int    `json:"delete_keys"`
 	Whitelist    int    `json:"whitelist"`
 	Overrides    int    `json:"overrides"`

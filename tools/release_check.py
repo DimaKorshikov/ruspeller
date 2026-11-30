@@ -146,25 +146,33 @@ def check_manifest(go_ver: str, go_schema: int, require_artifacts: bool, errors:
             if not (ROOT / lic_rel).exists():
                 errors.append(f"Missing required license/attribution file: {lic_rel}")
         prov = manifest.get("provenance") or {}
-        if not prov.get("model_data_license") or not prov.get("file_licenses"):
+        file_lic = prov.get("file_licenses") or {}
+        if not prov.get("model_data_license") or not file_lic:
             errors.append("model/manifest.json missing provenance.model_data_license or file_licenses")
+        else:
+            for key, fname in files.items():
+                if fname not in file_lic:
+                    errors.append(f"model/manifest.json missing provenance.file_licenses for {fname}")
         qspec = prov.get("quantization")
         if not isinstance(qspec, dict) or not isinstance(qspec.get("levels"), list) or not qspec["levels"]:
             errors.append("model/manifest.json missing provenance.quantization.levels")
-        elif "unigrams" in files:
+        else:
             allowed = {int(x) for x in qspec["levels"]}
-            uni_path = manifest_path.parent / files["unigrams"]
-            if uni_path.exists():
-                opener = gzip.open if uni_path.suffix == ".gz" else open
-                with opener(uni_path, "rt", encoding="utf-8") as f:
-                    for line in f:
-                        s = line.strip()
-                        if not s or s.startswith("#"):
-                            continue
-                        parts = s.split("\t")
-                        if len(parts) < 2 or int(parts[1]) not in allowed:
-                            errors.append(f"model/{files['unigrams']}: frequency outside declared quantization grid")
-                            break
+            for key, col_idx in (("unigrams", 1), ("bigrams", 2)):
+                if key not in files:
+                    continue
+                fpath = manifest_path.parent / files[key]
+                if fpath.exists():
+                    opener = gzip.open if fpath.suffix == ".gz" else open
+                    with opener(fpath, "rt", encoding="utf-8") as f:
+                        for line in f:
+                            s = line.strip()
+                            if not s or s.startswith("#"):
+                                continue
+                            parts = s.split("\t")
+                            if len(parts) <= col_idx or int(parts[col_idx]) not in allowed:
+                                errors.append(f"model/{files[key]}: frequency outside declared quantization grid")
+                                break
 
 
 def _verify_raw_metrics(label: str, ds: dict, errors: list[str]) -> tuple[float, float, float, float]:

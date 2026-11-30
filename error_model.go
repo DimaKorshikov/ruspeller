@@ -218,7 +218,7 @@ func WeightedEditCost(a, b string) float64 {
 			isDoubleIns := (j >= 2 && rb[j-1] == rb[j-2]) || (j < nb && rb[j-1] == rb[j])
 			if isDoubleIns {
 				insC = costDoubleLetter
-			} else if rb[j-1] == 'ь' || rb[j-1] == 'ъ' {
+			} else if rb[j-1] == 'ь' || rb[j-1] == 'ъ' || (rb[j-1] == 'й' && j >= 2 && rb[j-2] == 'и') {
 				insC = costSoftHardSign
 			}
 

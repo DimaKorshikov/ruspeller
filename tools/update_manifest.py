@@ -115,33 +115,40 @@ def main() -> int:
                 return 1
         # Verify explicit licensing provenance and quantization grid when declared
         prov = existing.get("provenance") or {}
-        if not prov.get("model_data_license") or not prov.get("file_licenses"):
+        file_lic = prov.get("file_licenses") or {}
+        if not prov.get("model_data_license") or not file_lic:
             print("[manifest] FAIL: missing model_data_license / file_licenses in provenance", file=sys.stderr)
             return 1
+        for key, fname in existing.get("files", {}).items():
+            if fname not in file_lic:
+                print(f"[manifest] FAIL: missing file_licenses entry for {key} ({fname})", file=sys.stderr)
+                return 1
         qspec = prov.get("quantization")
         if isinstance(qspec, dict) and isinstance(qspec.get("levels"), list):
             allowed = set(int(x) for x in qspec["levels"])
-            uni_fname = existing["files"].get("unigrams")
-            if uni_fname:
-                uni_path = args.model_dir / uni_fname
-                opener = gzip.open if uni_path.suffix == ".gz" else open
+            for key, col_idx in (("unigrams", 1), ("bigrams", 2)):
+                fname = existing["files"].get(key)
+                if not fname:
+                    continue
+                fpath = args.model_dir / fname
+                opener = gzip.open if fpath.suffix == ".gz" else open
                 distinct_vals: set[int] = set()
-                with opener(uni_path, "rt", encoding="utf-8") as f:
+                with opener(fpath, "rt", encoding="utf-8") as f:
                     for line in f:
                         s = line.strip()
                         if not s or s.startswith("#"):
                             continue
                         parts = s.split("\t")
-                        if len(parts) < 2:
-                            print(f"[manifest] FAIL: missing frequency in {uni_fname}", file=sys.stderr)
+                        if len(parts) <= col_idx:
+                            print(f"[manifest] FAIL: missing frequency column in {fname}", file=sys.stderr)
                             return 1
-                        val = int(parts[1])
+                        val = int(parts[col_idx])
                         if val not in allowed:
-                            print(f"[manifest] FAIL: frequency {val} not in declared quantization levels", file=sys.stderr)
+                            print(f"[manifest] FAIL: frequency {val} in {fname} not in declared quantization levels", file=sys.stderr)
                             return 1
                         distinct_vals.add(val)
                 if len(distinct_vals) > len(allowed):
-                    print("[manifest] FAIL: distinct frequencies exceed quantization levels", file=sys.stderr)
+                    print(f"[manifest] FAIL: distinct frequencies in {fname} exceed quantization levels", file=sys.stderr)
                     return 1
         print(f"[manifest] OK: {out_path} verified ({manifest['counts']})")
         return 0

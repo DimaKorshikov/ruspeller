@@ -86,6 +86,7 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
         ("symspell_same_dict", "symspellpy 6.10 (словарь ruspell)", False),
         ("autocorrect", "autocorrect 2.6.1 (ru)", False),
         ("pyspellchecker", "pyspellchecker 0.9.1 (ru)", False),
+        ("symspell_compound", "symspellpy LookupCompound", False),
         ("noop", "No-Op (оставить ввод)", False),
     ]
     rows = [(k, lbl, main, models[k]) for k, lbl, main in order if k in models]
@@ -212,7 +213,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
         "<title>Архитектура конвейера ruspell: Zero-Harm защита, раскладка EN↔RU, байтовая арена SymSpell и Noisy Channel</title>",
         f'<rect width="{W}" height="{H}" rx="14" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
         f'<text x="28" y="34" font-family="{FONT}" font-size="17.5" font-weight="700" fill="{t["ink"]}">Архитектура конвейера ruspell</text>',
-        f'<text x="28" y="58" font-family="{FONT}" font-size="11.5" fill="{t["muted"]}">Корректор опечаток и раскладки по принципу «не навреди» на чистом Go (stdlib) с трёхслойной моделью</text>',
+        f'<text x="28" y="58" font-family="{FONT}" font-size="11.5" fill="{t["muted"]}">Корректор опечаток, склеек и раскладки по принципу «не навреди» на чистом Go (stdlib)</text>',
         f'<rect data-pill="1" x="720" y="15" width="216" height="26" rx="13" fill="{t["blue_soft"]}" stroke="{t["blue"]}" stroke-opacity="0.35"/>',
         f'<text x="828" y="32" text-anchor="middle" font-family="{FONT}" font-size="11.5" font-weight="700" fill="{t["blue"]}">0 зависимостей · 0 GC pointers</text>',
     ]
@@ -224,6 +225,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
 
     val_m = env["valid_words"] / 1_000_000.0
     uni_k = int(round(env["unigrams"] / 1000.0))
+    bi_k = int(round(env.get("bigrams", 0) / 1000.0))
 
     stages = [
         (
@@ -233,7 +235,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
             t["green_soft"],
             [
                 ("Техтокены и URL", "RTX-4070 · 256гб · #тег"),
-                ("3-слойный щит", f"{val_m:.2f}M чистых форм RU"),
+                ("Словарь форм", f"{val_m:.2f}M чистых форм RU"),
                 ("Имена и бренды", "TitleCase · Whitelist"),
             ],
         ),
@@ -249,25 +251,25 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
             ],
         ),
         (
-            "03 · SYMSPELL",
-            "Байтовая арена",
+            "03 · СЕГМЕНТАЦИЯ",
+            "Склейки и разрывы",
             t["accent"],
             t["accent_soft"],
             [
-                ("Индекс удалений", f"{uni_k}k униграмм · Bloom O(1)"),
-                ("48-bit validSet", "11.5 МБ · 2 плоских среза"),
-                ("Повторы 3+", "каааак → как · привееет"),
+                ("Разделение 1→2", "купитьтелефон · вообщем"),
+                ("Дефисы по базе", "ктото → кто-то · из-за"),
+                ("Склейка 2→1 / 3→1", "в ме сте → вместе"),
             ],
         ),
         (
-            "04 · NOISY CHANNEL",
-            "Взвешенный выбор",
+            "04 · КОНТЕКСТ",
+            "SymSpell + биграммы",
             t["muted"],
             t["pill_bg"],
             [
-                ("ЙЦУКЕН + фонетика", "о/а · е/и · ь/ъ · удвоения"),
-                ("Шкала по длине", "отсев ложных D=2 замен"),
-                ("Check / Fix / Batch", "Pos/Row/Col · тихая ничья"),
+                ("Индекс удалений", f"{uni_k}k униграмм · Bloom O(1)"),
+                ("Биграммы 48-bit", f"{bi_k}k пар · 2.75 МБ RAM"),
+                ("Контекст и CLI", "60 ват → ватт · tsv -w N"),
             ],
         ),
     ]
@@ -301,7 +303,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
     tgap = 15
     targets = [
         (
-            f"Модель {env['model_version']} (3 слоя)",
+            f"Модель {env['model_version']} (65k / {bi_k}k)",
             f"{env['disk_mb']:.2f} МБ диск · {env['load_rss_mb']:.1f} МБ RSS · {env['heap_alloc_mb']:.1f} МБ Heap",
             t["accent"],
         ),
@@ -311,8 +313,8 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
             t["green"],
         ),
         (
-            "Скорость Go (1 поток)",
-            f"{fmt_int(int(round(ru['words_per_sec'])))} слов/с · Multi F1 {ru['multidomain']['f1']:.1f}%",
+            "Качество и скорость (1 поток)",
+            f"F1 {ru['ruspellru']['f1']:.1f}% / {ru['multidomain']['f1']:.1f}% · {fmt_int(int(round(ru['words_per_sec'])))} слов/с",
             t["blue"],
         ),
     ]

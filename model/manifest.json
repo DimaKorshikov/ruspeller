@@ -1,18 +1,21 @@
 {
   "schema_version": 1,
-  "model_version": "2026.11.2",
-  "engine_min_version": "0.1.0",
+  "model_version": "2026.11.3",
+  "engine_min_version": "0.2.0",
   "files": {
     "unigrams": "unigrams.tsv.gz",
-    "valid_words": "valid_words.fc.gz"
+    "valid_words": "valid_words.fc.gz",
+    "bigrams": "bigrams.tsv.gz"
   },
   "counts": {
     "unigrams": 65000,
-    "valid_words": 2957123
+    "valid_words": 2997346,
+    "bigrams": 500000
   },
   "sha256": {
     "unigrams.tsv.gz": "eb1acd36718e8af246a5691185b94501cb22d7672a40094fb224536747bb9581",
-    "valid_words.fc.gz": "b705b8d2ec906891c7d2472ef940f3341ac75878462bfed17dda13efff6a7b85"
+    "valid_words.fc.gz": "9aecf2139914dbeda8fd60a5faee5703eca0bb78ff1971b48f4ae7c4f86f2a0c",
+    "bigrams.tsv.gz": "ff5ee4c359ce85fb783f497a4d63777ca7137302cf5b85afc80abd27cb50fa66"
   },
   "provenance": {
     "code_license": "MIT",
@@ -21,7 +24,8 @@
     "third_party_licenses_file": "THIRD_PARTY_LICENSES",
     "file_licenses": {
       "unigrams.tsv.gz": "CC-BY-SA-3.0",
-      "valid_words.fc.gz": "CC-BY-SA-3.0"
+      "valid_words.fc.gz": "CC-BY-SA-3.0",
+      "bigrams.tsv.gz": "CC-BY-SA-3.0"
     },
     "upstream_sources": [
       {
@@ -30,7 +34,7 @@
         "license": "CC-BY-SA-3.0",
         "url": "https://opencorpora.org/",
         "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
-        "transformations": "Extracted canonical lowercase Cyrillic wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries"
+        "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries"
       },
       {
         "name": "rulemma curated modern Russian 2018-2026 lexicon",
@@ -47,10 +51,10 @@
         "transformations": "Selected Russian SI/IT unit forms and standard abbreviations"
       },
       {
-        "name": "Aggregated anonymized written-Russian frequency counts",
-        "version": "2026.11.2",
+        "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
+        "version": "2026.11.3",
         "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
-        "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary and quantized onto 64-step log10 grid"
+        "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid"
       }
     ],
     "quantization": {
@@ -124,8 +128,9 @@
       ]
     },
     "valid_words_encoding": "front-coded-v1 (gzip-9)",
-    "anti_typo_check": "verified 0/22 forbidden typos present; 26/26 required valid forms present",
+    "anti_typo_check": "verified 0/22 forbidden typos present; 33/33 required valid forms present",
     "max_unigrams": 65000,
+    "max_bigrams": 500000,
     "min_valid_count": 2
   }
 }

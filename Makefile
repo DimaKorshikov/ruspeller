@@ -1,6 +1,9 @@
-.PHONY: vet test test-go test-examples release-check release-check-strict check-manifest charts bench
+.PHONY: vet test test-go test-examples release-check release-check-strict check-manifest charts bench build-cli
 
 GO ?= $(shell which go 2>/dev/null || echo $(HOME)/.local/bin/go)
+
+build-cli:
+	$(GO) build -ldflags="-s -w" -o bin/ruspell ./cmd/ruspell
 
 vet:
 	$(GO) vet ./...

@@ -2,7 +2,7 @@
 <title>Архитектура конвейера ruspell: Zero-Harm защита, раскладка EN↔RU, байтовая арена SymSpell и Noisy Channel</title>
 <rect width="960" height="326" rx="14" fill="#FAF7F0" stroke="#E5DEC9" stroke-width="1"/>
 <text x="28" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="700" fill="#2E3538">Архитектура конвейера ruspell</text>
-<text x="28" y="58" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#6E7470">Корректор опечаток и раскладки по принципу «не навреди» на чистом Go (stdlib) с трёхслойной моделью</text>
+<text x="28" y="58" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#6E7470">Корректор опечаток, склеек и раскладки по принципу «не навреди» на чистом Go (stdlib)</text>
 <rect data-pill="1" x="720" y="15" width="216" height="26" rx="13" fill="#E9F0F5" stroke="#4E7B99" stroke-opacity="0.35"/>
 <text x="828" y="32" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#4E7B99">0 зависимостей · 0 GC pointers</text>
 <rect x="24" y="80" width="204" height="156" rx="11" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="1"/>
@@ -15,8 +15,8 @@
 <text x="49" y="153" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Техтокены и URL</text>
 <text x="49" y="166" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">RTX-4070 · 256гб · #тег</text>
 <circle cx="40" cy="179" r="2.3" fill="#4F7D63"/>
-<text x="49" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">3-слойный щит</text>
-<text x="49" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">3.02M чистых форм RU</text>
+<text x="49" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Словарь форм</text>
+<text x="49" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">3.06M чистых форм RU</text>
 <circle cx="40" cy="208" r="2.3" fill="#4F7D63"/>
 <text x="49" y="211" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Имена и бренды</text>
 <text x="49" y="224" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">TitleCase · Whitelist</text>
@@ -43,44 +43,44 @@
 <rect x="497" y="81" width="202" height="32" rx="10" fill="#F6E8E0"/>
 <rect x="497" y="102" width="202" height="11" fill="#F6E8E0"/>
 <line x1="496" y1="113" x2="700" y2="113" stroke="#E5DEC9" stroke-width="0.8"/>
-<text x="508" y="101" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#C46542">03 · SYMSPELL</text>
-<text x="508" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#2E3538">Байтовая арена</text>
+<text x="508" y="101" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#C46542">03 · СЕГМЕНТАЦИЯ</text>
+<text x="508" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#2E3538">Склейки и разрывы</text>
 <circle cx="512" cy="150" r="2.3" fill="#C46542"/>
-<text x="521" y="153" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Индекс удалений</text>
-<text x="521" y="166" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">65k униграмм · Bloom O(1)</text>
+<text x="521" y="153" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Разделение 1→2</text>
+<text x="521" y="166" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">купитьтелефон · вообщем</text>
 <circle cx="512" cy="179" r="2.3" fill="#C46542"/>
-<text x="521" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">48-bit validSet</text>
-<text x="521" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">11.5 МБ · 2 плоских среза</text>
+<text x="521" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Дефисы по базе</text>
+<text x="521" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">ктото → кто-то · из-за</text>
 <circle cx="512" cy="208" r="2.3" fill="#C46542"/>
-<text x="521" y="211" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Повторы 3+</text>
-<text x="521" y="224" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">каааак → как · привееет</text>
+<text x="521" y="211" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Склейка 2→1 / 3→1</text>
+<text x="521" y="224" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">в ме сте → вместе</text>
 <line x1="704" y1="158.0" x2="722" y2="158.0" stroke="#8A8F8B" stroke-width="1.6"/>
 <polygon points="726,158.0 719,153.5 719,162.5" fill="#8A8F8B"/>
 <rect x="732" y="80" width="204" height="156" rx="11" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="1"/>
 <rect x="733" y="81" width="202" height="32" rx="10" fill="#F2EDE1"/>
 <rect x="733" y="102" width="202" height="11" fill="#F2EDE1"/>
 <line x1="732" y1="113" x2="936" y2="113" stroke="#E5DEC9" stroke-width="0.8"/>
-<text x="744" y="101" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#6E7470">04 · NOISY CHANNEL</text>
-<text x="744" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#2E3538">Взвешенный выбор</text>
+<text x="744" y="101" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#6E7470">04 · КОНТЕКСТ</text>
+<text x="744" y="132" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#2E3538">SymSpell + биграммы</text>
 <circle cx="748" cy="150" r="2.3" fill="#6E7470"/>
-<text x="757" y="153" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">ЙЦУКЕН + фонетика</text>
-<text x="757" y="166" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">о/а · е/и · ь/ъ · удвоения</text>
+<text x="757" y="153" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Индекс удалений</text>
+<text x="757" y="166" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">65k униграмм · Bloom O(1)</text>
 <circle cx="748" cy="179" r="2.3" fill="#6E7470"/>
-<text x="757" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Шкала по длине</text>
-<text x="757" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">отсев ложных D=2 замен</text>
+<text x="757" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Биграммы 48-bit</text>
+<text x="757" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">500k пар · 2.75 МБ RAM</text>
 <circle cx="748" cy="208" r="2.3" fill="#6E7470"/>
-<text x="757" y="211" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Check / Fix / Batch</text>
-<text x="757" y="224" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">Pos/Row/Col · тихая ничья</text>
+<text x="757" y="211" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#2E3538">Контекст и CLI</text>
+<text x="757" y="224" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#6E7470">60 ват → ватт · tsv -w N</text>
 <rect x="24" y="254" width="294" height="52" rx="9" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="1"/>
 <rect x="24" y="264" width="3.5" height="32" rx="2" fill="#C46542"/>
-<text x="38" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#C46542">Модель 2026.11.2 (3 слоя)</text>
-<text x="38" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">1.98 МБ диск · 39.6 МБ RSS · 33.5 МБ Heap</text>
+<text x="38" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#C46542">Модель 2026.11.3 (65k / 500k)</text>
+<text x="38" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">4.82 МБ диск · 41.0 МБ RSS · 36.3 МБ Heap</text>
 <rect x="333" y="254" width="294" height="52" rx="9" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="1"/>
 <rect x="333" y="264" width="3.5" height="32" rx="2" fill="#4F7D63"/>
 <text x="347" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#4F7D63">Защита чистых слов (Safe)</text>
-<text x="347" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">Broken 0.20% · Раскладка 0.00% (2 020 стр.)</text>
+<text x="347" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">Broken 0.21% · Раскладка 0.00% (2 020 стр.)</text>
 <rect x="642" y="254" width="294" height="52" rx="9" fill="#FFFDF9" stroke="#E5DEC9" stroke-width="1"/>
 <rect x="642" y="264" width="3.5" height="32" rx="2" fill="#4E7B99"/>
-<text x="656" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#4E7B99">Скорость Go (1 поток)</text>
-<text x="656" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">124 202 слов/с · Multi F1 41.9%</text>
+<text x="656" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#4E7B99">Качество и скорость (1 поток)</text>
+<text x="656" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#6E7470">F1 60.5% / 49.4% · 62 108 слов/с</text>
 </svg>

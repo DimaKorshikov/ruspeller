@@ -19,11 +19,11 @@ are bound solely by the MIT License.
 
 ## 2. Bundled Model Data (`model/`) — CC BY-SA 3.0 + Upstream Notices
 
-The pre-built Russian model files in `model/` (`model/valid_words.fc.gz` and
-`model/unigrams.tsv.gz`, described in `model/manifest.json`) incorporate
-canonical inflected Russian wordforms derived from OpenCorpora and are
-distributed under the **Creative Commons Attribution-ShareAlike 3.0 Unported
-License (`CC-BY-SA-3.0`)**:
+The pre-built Russian model files in `model/` (`model/valid_words.fc.gz`,
+`model/unigrams.tsv.gz`, and `model/bigrams.tsv.gz`, described in
+`model/manifest.json`) incorporate canonical inflected Russian wordforms
+derived from OpenCorpora and are distributed under the **Creative Commons
+Attribution-ShareAlike 3.0 Unported License (`CC-BY-SA-3.0`)**:
 
 - License URL: <https://creativecommons.org/licenses/by-sa/3.0/>
 - Legal Code: <https://creativecommons.org/licenses/by-sa/3.0/legalcode>
@@ -41,16 +41,19 @@ See also [model/LICENSE](model/LICENSE) shipped directly inside `model/`.
 - Upstream data license: **Creative Commons Attribution-ShareAlike 3.0 Unported (`CC-BY-SA-3.0`)**
   (<https://creativecommons.org/licenses/by-sa/3.0/>)
 - Transformations applied by `tools/build_model.py`:
-  1. Extracted canonical lowercase Cyrillic inflected wordforms (`^[а-я]{2,32}$`)
-     with `ё -> е` folding.
+  1. Extracted canonical lowercase Cyrillic plain and hyphenated inflected
+     wordforms (`^[а-я]{2,32}$` and `^[а-я]{1,20}-[а-я]{1,20}$`) with `ё -> е` folding.
   2. Filtered out grammatical entries tagged `Erro` (typos), `Dist` (distorted
      forms), and `Abbr` (abbreviations).
   3. Removed explicit typo sanity-check entries (`MUST_NOT_BE_VALID`).
   4. Partitioned verified forms into `model/unigrams.tsv.gz` (top 65,000 forms
      ranked with 64-step logarithmically quantized numeric frequencies from
-     anonymized written-Russian aggregates; no raw texts, no ASR transcripts)
-     and `model/valid_words.fc.gz` (remaining canonical forms encoded in
-     deterministic sorted UTF-8 `front-coded-v1`, gzip-9).
+     anonymized written-Russian aggregates; no raw texts, no ASR transcripts),
+     `model/valid_words.fc.gz` (remaining canonical plain and hyphenated forms
+     encoded in deterministic sorted UTF-8 `front-coded-v1`, gzip-9), and
+     `model/bigrams.tsv.gz` (aggregated written-Russian word pairs filtered
+     strictly against the verified Russian vocabulary plus single-letter
+     function words and `<num>`, quantized onto the same 64-step log10 grid).
 
 ---
 

@@ -3,8 +3,9 @@ Bundled Model Data License (`model/`)
 
 While the `ruspell` Go source code is licensed under the MIT License (see root
 `../LICENSE`), the bundled Russian dictionary and frequency files in this
-directory (`valid_words.fc.gz` and `unigrams.tsv.gz`) incorporate canonical
-inflected Russian wordforms derived from OpenCorpora and are distributed under:
+directory (`valid_words.fc.gz`, `unigrams.tsv.gz`, and `bigrams.tsv.gz`)
+incorporate canonical inflected Russian wordforms derived from OpenCorpora and
+are distributed under:
 
   Creative Commons Attribution-ShareAlike 3.0 Unported (CC-BY-SA-3.0)
   https://creativecommons.org/licenses/by-sa/3.0/
@@ -16,12 +17,15 @@ Attribution & Summary of Changes
    `pymorphy3-dicts-ru` v2.4.417150.4580142
    (https://github.com/no-plagiarism/pymorphy3-dicts), data licensed under
    CC-BY-SA-3.0.
-   Changes: extracted canonical Cyrillic forms (`ё -> е` folded), filtered out
-   `Erro`, `Dist`, and `Abbr` grammatical tags, removed explicit typo entries,
-   partitioned into `unigrams.tsv.gz` (top 65,000 forms with 64-step
-   logarithmically quantized aggregated written-Russian frequencies; no raw
-   texts, no ASR transcripts) and `valid_words.fc.gz` (remaining canonical forms
-   in deterministic `front-coded-v1` gzip-9 format).
+   Changes: extracted canonical plain and hyphenated Cyrillic forms (`ё -> е`
+   folded), filtered out `Erro`, `Dist`, and `Abbr` grammatical tags, removed
+   explicit typo entries, partitioned into `unigrams.tsv.gz` (top 65,000 forms
+   with 64-step logarithmically quantized aggregated written-Russian frequencies;
+   no raw texts, no ASR transcripts), `valid_words.fc.gz` (remaining canonical
+   forms in deterministic `front-coded-v1` gzip-9 format), and `bigrams.tsv.gz`
+   (aggregated written-Russian word pairs filtered strictly against the verified
+   Russian vocabulary plus single-letter function words and `<num>`, quantized
+   onto the same 64-step log10 grid).
 
 2. Curated modern Russian 2018-2026 lexicon from `rulemma`
    (https://github.com/DimaKorshikov/rulemma):
