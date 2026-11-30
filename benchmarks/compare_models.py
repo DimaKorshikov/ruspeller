@@ -711,7 +711,7 @@ def render_results_md(report: dict) -> str:
             sp_s += f" *(на {m['speed_sample_sentences']} стр.)*"
         lines.append(
             f"| {m['model']} | {r1_s} | {r1_b_exact:.2f}% | {r2_s} | {r2_b} | {r3_f1} | "
-            f"{m['load_ms']:.0f} мс | {m['peak_rss_mb']:.1f} МБ | {sp_s} |"
+            f"{m['load_ms']:.0f} мс | {m['peak_rss_mb']:.1f} МиБ | {sp_s} |"
         )
 
     lines += [

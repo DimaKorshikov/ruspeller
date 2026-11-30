@@ -186,7 +186,7 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
         out.append(f'<text x="{col_speed}" y="{y+18}" text-anchor="middle" font-family="{MONO}" font-size="10.8" font-weight="{fw}" fill="{sp_col}">{sp_txt}</text>')
 
         # Peak RSS
-        rss_txt = f"{rss:.0f} МБ" if rss >= 100 else f"{rss:.1f} МБ"
+        rss_txt = f"{rss:.0f} МиБ" if rss >= 100 else f"{rss:.1f} МиБ"
         rss_col = t["accent"] if is_main else (t["muted"] if rss > 110 else t["ink"])
         out.append(f'<text x="{col_rss}" y="{y+18}" text-anchor="middle" font-family="{MONO}" font-size="10.8" font-weight="{fw}" fill="{rss_col}">{rss_txt}</text>')
 
@@ -194,7 +194,7 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
     out.append(
         f'<text x="28" y="{fy}" font-family="{FONT}" font-size="9.8" fill="{t["muted"]}">'
         f'*Broken Rate — порча чистых слов на RUSpellRU (&lt; 0.5%). '
-        f'RSS ruspell после загрузки: {env["load_rss_mb"]:.1f} МБ (Heap {env["heap_alloc_mb"]:.1f} МБ). '
+        f'RSS ruspell после загрузки: {env["load_rss_mb"]:.1f} МиБ (Heap {env["heap_alloc_mb"]:.1f} МиБ). '
         f'JamSpell: отказ SWIG на Python 3.12.</text>'
     )
     out.append("</svg>")
@@ -268,7 +268,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
             t["pill_bg"],
             [
                 ("Индекс удалений", f"{uni_k}k униграмм · Bloom O(1)"),
-                ("Биграммы 48-bit", f"{bi_k}k пар · 2.75 МБ RAM"),
+                ("Биграммы 48-bit", f"{bi_k}k пар · 2.75 МиБ RAM"),
                 ("Контекст и CLI", "60 ват → ватт · --workers N"),
             ],
         ),
@@ -304,7 +304,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
     targets = [
         (
             f"Модель {env['model_version']} (65k / {bi_k}k)",
-            f"{env['disk_mb']:.2f} МБ диск · {env['load_rss_mb']:.1f} МБ RSS · {env['heap_alloc_mb']:.1f} МБ Heap",
+            f"{env['disk_mb']:.2f} МиБ диск · {env['load_rss_mb']:.1f} МиБ RSS · {env['heap_alloc_mb']:.1f} МиБ Heap",
             t["accent"],
         ),
         (

@@ -25,10 +25,15 @@ KNOWN_MODEL_FILES = [
 ]
 
 _SEMVER_IDENT_RE = re.compile(r"^[0-9A-Za-z-]+$")
+_MAX_SEMVER_CORE_INT = (1 << 31) - 1  # Safe for Go strconv.Atoi on both 32-bit and 64-bit platforms
+
+
+def _is_ascii_digits(s: str) -> bool:
+    return bool(s) and all("0" <= ch <= "9" for ch in s)
 
 
 def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
-    """Strict SemVer 2.0.0 parser matching Go parseSemVerStrict in ruspell.go."""
+    """Strict SemVer 2.0.0 parser matching Go parseSemVerStrict in ruspell.go (ASCII digits only)."""
     if not isinstance(v, str) or not v or v.strip() != v:
         raise ValueError(f"invalid semver {v!r}: empty or unexpected whitespace")
     s = v
@@ -48,7 +53,7 @@ def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
         for ident in raw_pre:
             if not ident or not _SEMVER_IDENT_RE.match(ident):
                 raise ValueError(f"invalid semver {v!r}: bad prerelease {ident!r}")
-            if ident.isdigit() and len(ident) > 1 and ident[0] == "0":
+            if _is_ascii_digits(ident) and len(ident) > 1 and ident[0] == "0":
                 raise ValueError(f"invalid semver {v!r}: numeric prerelease leading zero {ident!r}")
         pre_parts = tuple(raw_pre)
     parts = s.split(".")
@@ -56,11 +61,14 @@ def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
         raise ValueError(f"invalid semver {v!r}: expected MAJOR.MINOR.PATCH")
     nums: list[int] = []
     for p in parts:
-        if not p or not p.isdigit():
-            raise ValueError(f"invalid semver {v!r}: non-numeric core component {p!r}")
+        if not _is_ascii_digits(p):
+            raise ValueError(f"invalid semver {v!r}: non-ASCII-numeric core component {p!r}")
         if len(p) > 1 and p[0] == "0":
             raise ValueError(f"invalid semver {v!r}: leading zero in {p!r}")
-        nums.append(int(p))
+        val = int(p)
+        if val > _MAX_SEMVER_CORE_INT:
+            raise ValueError(f"invalid semver {v!r}: core component {p!r} exceeds 32-bit int limit")
+        nums.append(val)
     return nums[0], nums[1], nums[2], pre_parts
 
 
@@ -79,7 +87,7 @@ def compare_semver(a: str, b: str) -> int:
     for ai, bi in zip(apre, bpre):
         if ai == bi:
             continue
-        a_num, b_num = ai.isdigit(), bi.isdigit()
+        a_num, b_num = _is_ascii_digits(ai), _is_ascii_digits(bi)
         if a_num and b_num:
             return -1 if int(ai) < int(bi) else 1
         if a_num != b_num:

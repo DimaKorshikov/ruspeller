@@ -1,7 +1,9 @@
+import errno
 import gzip
 import importlib.util
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -47,25 +49,16 @@ class TestManifestAndModelTools(unittest.TestCase):
         }
         if with_bigrams:
             file_licenses["bigrams.tsv.gz"] = "CC-BY-SA-3.0"
-        seed = {
-            "schema_version": 1,
-            "model_version": "2026.11.9",
-            "engine_min_version": "0.2.0" if with_bigrams else "0.1.0",
-            "provenance": {
-                "code_license": "MIT",
-                "model_data_license": "CC-BY-SA-3.0",
-                "file_licenses": file_licenses,
-            },
+        prov = {
+            "code_license": "MIT",
+            "model_data_license": "CC-BY-SA-3.0",
+            "file_licenses": file_licenses,
         }
-        (model_dir / "manifest.json").write_text(
-            json.dumps(seed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        # Write exact SHA-256 & counts via update_manifest.build_manifest
         m = update_manifest.build_manifest(
             model_dir,
             model_version="2026.11.9",
             engine_min_version="0.2.0" if with_bigrams else "0.1.0",
-            provenance=seed["provenance"],
+            provenance=prov,
         )
         (model_dir / "manifest.json").write_text(
             json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -115,8 +108,8 @@ class TestManifestAndModelTools(unittest.TestCase):
                 "update_manifest must reject engine_min_version < 0.2.0 when bigrams are present",
             )
 
-            # Tampering manifest.json directly to engine_min_version=0.1.0 or 0.2.0-rc.1 MUST be caught by --check!
-            for bad_ver in ("0.1.0", "0.2.0-rc.1", "0.02.0"):
+            # Tampering manifest.json directly to invalid/downgraded versions MUST be caught by --check!
+            for bad_ver in ("0.1.0", "0.2.0-rc.1", "0.02.0", "0.\u0662.0", "0.2.9223372036854775808"):
                 manifest["engine_min_version"] = bad_ver
                 (mdir / "manifest.json").write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -137,8 +130,19 @@ class TestManifestAndModelTools(unittest.TestCase):
             mdir = Path(tmp) / "model"
             self._create_mini_model(mdir, with_bigrams=True)
 
-            # Direct calls to build_manifest (used by build_model.py too) must reject < 0.2.0 & malformed SemVer
-            for bad_ver in ("0.1.0", "0.2.0-rc.1", "0.02.0", "0.2.0+", " 0.2.0"):
+            # Direct calls to build_manifest (used by build_model.py too) must match Go parseSemVerStrict:
+            # ASCII digits only, 32-bit int ceiling, no leading zeros, prerelease < release.
+            for bad_ver in (
+                "0.1.0",
+                "0.2.0-rc.1",
+                "0.02.0",
+                "0.2.0+",
+                " 0.2.0",
+                "0.\u0662.0",               # Arabic-Indic digit two (must NOT be accepted as ASCII digit)
+                "0.2.9223372036854775808",  # overflows Go strconv.Atoi on amd64
+                "0.2.2147483648",           # exceeds 32-bit signed int limit
+                "0.2.0-0\u0661",            # non-ASCII digit in prerelease
+            ):
                 with self.assertRaises(ValueError, msg=f"build_manifest should reject {bad_ver!r}"):
                     update_manifest.build_manifest(mdir, engine_min_version=bad_ver)
 
@@ -157,8 +161,6 @@ class TestManifestAndModelTools(unittest.TestCase):
             orig_unigrams = (mdir / "unigrams.tsv.gz").read_bytes()
             orig_manifest = (mdir / "manifest.json").read_bytes()
 
-            # Provide valid required CLI flags (--freq-tsv, --out-dir) so argparse succeeds and
-            # reaches build_model's own pre-write validation!
             dummy_freq = tmp_path / "freq.tsv"
             dummy_freq.write_text("привет\t1000\n", encoding="utf-8")
             missing_bi = tmp_path / "does_not_exist_bigrams.tsv"
@@ -185,7 +187,7 @@ class TestManifestAndModelTools(unittest.TestCase):
             self.assertEqual((mdir / "unigrams.tsv.gz").read_bytes(), orig_unigrams)
             self.assertEqual((mdir / "manifest.json").read_bytes(), orig_manifest)
 
-            # Explicit --engine-min-version=0.1.0 with an existing --bigrams-tsv must also fail before OpenCorpora/writes!
+            # Explicit --engine-min-version=0.1.0 with an existing --bigrams-tsv must fail before writes
             dummy_bi = tmp_path / "bi.tsv"
             dummy_bi.write_text("привет\tмир\t100\n", encoding="utf-8")
             p_ver = subprocess.run(
@@ -208,54 +210,105 @@ class TestManifestAndModelTools(unittest.TestCase):
             self.assertIn("--engine-min-version", p_ver.stderr)
             self.assertEqual((mdir / "manifest.json").read_bytes(), orig_manifest)
 
-    def test_publish_staged_model_rollback_preserves_loadable_model_and_license(self) -> None:
+    def test_publish_atomic_exchange_preserves_mode_whitelist_and_zero_missing_window(self) -> None:
         build_mod = _load_build_model_module()
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             out_dir = tmp_path / "model"
             self._create_mini_model(out_dir, with_bigrams=True, word="старое")
             (out_dir / "LICENSE").write_text("CC-BY-SA-3.0\n", encoding="utf-8")
-            orig_manifest = (out_dir / "manifest.json").read_bytes()
-            orig_unigrams = (out_dir / "unigrams.tsv.gz").read_bytes()
+            (out_dir / "whitelist.tsv").write_text("бренда\nбрендб\n", encoding="utf-8")
+            os.chmod(out_dir, 0o775)
+            expected_mode = stat.S_IMODE(out_dir.stat().st_mode)
 
-            # Stage a new valid model bundle in sibling dir
-            stage_dir = tmp_path / ".model.stage_test"
+            # Stage a new bundle (mkdtemp creates 0o700 by default!)
+            stage_dir = Path(tempfile.mkdtemp(prefix=".model.stage_", dir=str(tmp_path)))
+            self.assertEqual(stat.S_IMODE(stage_dir.stat().st_mode), 0o700)
             self._create_mini_model(stage_dir, with_bigrams=True, word="новое")
 
-            # 1. Simulate a failure on the second rename (stage_dir -> out_dir):
-            #    out_dir MUST roll back intact with original SHA-256 and pass --check!
-            calls = {"n": 0}
+            # Prepare extras BEFORE building manifest so whitelist.tsv is covered by manifest.json!
+            extra_lic = build_mod.prepare_stage_extras(stage_dir, out_dir)
+            self.assertIn("whitelist.tsv", extra_lic)
+            prov = {
+                "code_license": "MIT",
+                "model_data_license": "CC-BY-SA-3.0",
+                "file_licenses": {
+                    "unigrams.tsv.gz": "CC-BY-SA-3.0",
+                    "valid_words.fc.gz": "CC-BY-SA-3.0",
+                    "bigrams.tsv.gz": "CC-BY-SA-3.0",
+                    **extra_lic,
+                },
+            }
+            new_man = update_manifest.build_manifest(
+                stage_dir,
+                model_version="2026.11.10",
+                engine_min_version="0.2.0",
+                provenance=prov,
+            )
+            (stage_dir / "manifest.json").write_text(
+                json.dumps(new_man, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
 
-            def failing_second_rename(src, dst):
-                calls["n"] += 1
-                if calls["n"] == 2:
-                    raise OSError("simulated interruption during publish")
-                os.rename(src, dst)
+            orig_unigrams = (out_dir / "unigrams.tsv.gz").read_bytes()
+
+            # 1. If exchange fails BEFORE kernel swap (e.g. EACCES/IO error), out_dir is untouched & valid!
+            def failing_exchange(_a, _b):
+                raise OSError(errno.EIO, "simulated pre-swap I/O failure")
 
             with self.assertRaises(OSError):
-                build_mod.publish_staged_model(stage_dir, out_dir, rename_fn=failing_second_rename)
-
-            self.assertEqual((out_dir / "manifest.json").read_bytes(), orig_manifest)
+                build_mod.publish_staged_model(stage_dir, out_dir, exchange_fn=failing_exchange)
             self.assertEqual((out_dir / "unigrams.tsv.gz").read_bytes(), orig_unigrams)
-            self.assertTrue((out_dir / "LICENSE").is_file())
-            p_old_ok = subprocess.run(
-                [sys.executable, str(UPDATE_MANIFEST), "--model-dir", str(out_dir), "--check"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(p_old_ok.returncode, 0, f"rolled-back model failed --check: {p_old_ok.stderr}")
 
-            # 2. Successful publish swaps the entire bundle atomically AND preserves LICENSE!
-            build_mod.publish_staged_model(stage_dir, out_dir)
-            self.assertNotEqual((out_dir / "unigrams.tsv.gz").read_bytes(), orig_unigrams)
+            # 2. On Linux, real publish uses single-syscall RENAME_EXCHANGE (zero missing-path window!)
+            mode_used = build_mod.publish_staged_model(stage_dir, out_dir)
+            if sys.platform.startswith("linux"):
+                self.assertEqual(mode_used, "rename_exchange")
+
+            # Target permissions MUST match original out_dir (not mkdtemp's 0o700!)
+            self.assertEqual(stat.S_IMODE(out_dir.stat().st_mode), expected_mode)
+            # LICENSE and user whitelist.tsv MUST be preserved AND whitelist.tsv MUST be in manifest.json!
             self.assertTrue((out_dir / "LICENSE").is_file())
-            self.assertEqual((out_dir / "LICENSE").read_text(encoding="utf-8"), "CC-BY-SA-3.0\n")
+            self.assertTrue((out_dir / "whitelist.tsv").is_file())
+            published_man = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(published_man["files"].get("whitelist"), "whitelist.tsv")
+            self.assertEqual(published_man["counts"].get("whitelist"), 2)
+            self.assertIn("whitelist.tsv", published_man["sha256"])
+
+            # Full manifest --check on published bundle MUST pass!
             p_new_ok = subprocess.run(
                 [sys.executable, str(UPDATE_MANIFEST), "--model-dir", str(out_dir), "--check"],
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(p_new_ok.returncode, 0, f"published model failed --check: {p_new_ok.stderr}")
+            self.assertEqual(p_new_ok.returncode, 0, f"published model with whitelist failed --check: {p_new_ok.stderr}")
+
+            # 3. Also verify fallback backup_swap rollback when RENAME_EXCHANGE returns ENOSYS
+            stage2 = Path(tempfile.mkdtemp(prefix=".model.stage2_", dir=str(tmp_path)))
+            self._create_mini_model(stage2, with_bigrams=True, word="третье")
+            cur_man = (out_dir / "manifest.json").read_bytes()
+
+            def unsupported_exchange(_a, _b):
+                raise OSError(errno.ENOSYS, "no renameat2")
+
+            calls = {"n": 0}
+
+            def failing_second_rename(src, dst):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError("simulated fallback rename failure")
+                os.rename(src, dst)
+
+            with self.assertRaises(OSError):
+                build_mod.publish_staged_model(
+                    stage2, out_dir, exchange_fn=unsupported_exchange, rename_fn=failing_second_rename
+                )
+            self.assertEqual((out_dir / "manifest.json").read_bytes(), cur_man)
+            p_rb_ok = subprocess.run(
+                [sys.executable, str(UPDATE_MANIFEST), "--model-dir", str(out_dir), "--check"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_rb_ok.returncode, 0, f"rolled-back fallback model failed --check: {p_rb_ok.stderr}")
 
 
 if __name__ == "__main__":

@@ -310,60 +310,142 @@ def load_filtered_bigrams(
     return quantized, rejected
 
 
+_GENERATED_MODEL_FILES = frozenset({
+    "unigrams.tsv.gz",
+    "unigrams.tsv",
+    "valid_words.fc.gz",
+    "valid_words.tsv.gz",
+    "valid_words.tsv",
+    "bigrams.tsv.gz",
+    "bigrams.tsv",
+    "manifest.json",
+})
+_EXTRA_MANIFEST_TABLES = frozenset({
+    "whitelist.tsv.gz",
+    "whitelist.tsv",
+    "overrides.tsv.gz",
+    "overrides.tsv",
+})
+
+
+def prepare_stage_extras(stage_dir: Path, out_dir: Path) -> dict[str, str]:
+    """Copy preserved static files (LICENSE) and existing user overlay tables (whitelist/overrides)
+    from out_dir into stage_dir BEFORE building manifest.json, so manifest.json always covers
+    the complete final file set. Returns file_licenses entries for any copied overlay tables.
+    """
+    import shutil
+
+    extra_licenses: dict[str, str] = {}
+    out_resolved = out_dir.resolve()
+    if not out_resolved.exists():
+        return extra_licenses
+
+    existing_file_licenses: dict[str, str] = {}
+    old_manifest_path = out_resolved / "manifest.json"
+    if old_manifest_path.is_file():
+        try:
+            old_data = json.loads(old_manifest_path.read_text(encoding="utf-8"))
+            existing_file_licenses = dict((old_data.get("provenance") or {}).get("file_licenses") or {})
+        except Exception:
+            existing_file_licenses = {}
+
+    for item in out_resolved.iterdir():
+        if item.name in _GENERATED_MODEL_FILES or item.name.startswith("."):
+            continue
+        dst = stage_dir / item.name
+        if not dst.exists():
+            if item.is_dir():
+                shutil.copytree(item, dst)
+            else:
+                shutil.copy2(item, dst)
+        if item.name in _EXTRA_MANIFEST_TABLES:
+            extra_licenses[item.name] = existing_file_licenses.get(item.name, "Custom")
+    return extra_licenses
+
+
+def _linux_rename_exchange(path_a: Path, path_b: Path) -> None:
+    """Atomically exchange two paths on the same filesystem via Linux renameat2(RENAME_EXCHANGE).
+
+    Zero missing-path window even under SIGKILL. Raises OSError(ENOSYS/ENOTSUP) if unsupported.
+    """
+    import ctypes
+    import errno as errno_mod
+
+    if not sys.platform.startswith("linux"):
+        raise OSError(errno_mod.ENOSYS, "renameat2 is Linux-only")
+    libc = ctypes.CDLL(None, use_errno=True)
+    fn = getattr(libc, "renameat2", None)
+    if fn is None:
+        raise OSError(errno_mod.ENOSYS, "libc.renameat2 unavailable")
+    fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    fn.restype = ctypes.c_int
+    AT_FDCWD = -100
+    RENAME_EXCHANGE = 2
+    rc = fn(AT_FDCWD, os.fsencode(path_a), AT_FDCWD, os.fsencode(path_b), RENAME_EXCHANGE)
+    if rc != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(path_a), None, str(path_b))
+
+
 def publish_staged_model(
     stage_dir: Path,
     out_dir: Path,
     *,
+    exchange_fn=None,
     rename_fn=None,
-) -> None:
-    """Publish a verified staged model directory into out_dir as a whole directory swap.
+) -> str:
+    """Publish a verified staged model directory into out_dir atomically.
 
-    Preserves non-generated static files (e.g. LICENSE) from an existing out_dir by copying
-    them into stage_dir before swapping. Moves the previous out_dir into a sibling backup
-    directory, moves stage_dir into out_dir, and rolls back automatically on any failure so
-    out_dir is never left half-updated with a mismatched manifest.json and table files.
+    1. Preserves out_dir directory permissions (or sets 0o755 for a new directory) instead
+       of leaking mkdtemp's restrictive 0o700 mode.
+    2. When out_dir already exists, atomically exchanges stage_dir and out_dir in a single
+       kernel renameat2(RENAME_EXCHANGE) call on Linux (zero missing-path window even on SIGKILL),
+       then removes the swapped-out old directory now located at stage_dir.
+    3. Falls back to sibling backup + rollback rename only on filesystems/OS without RENAME_EXCHANGE.
+
+    Returns 'rename_new', 'rename_exchange', or 'backup_swap' describing the path taken.
     """
+    import errno as errno_mod
     import shutil
+    import stat
     import tempfile
 
     do_rename = rename_fn if rename_fn is not None else os.rename
+    do_exchange = exchange_fn if exchange_fn is not None else _linux_rename_exchange
     out_resolved = out_dir.resolve()
     parent = out_resolved.parent
     parent.mkdir(parents=True, exist_ok=True)
 
-    generated_names = {
-        "unigrams.tsv.gz",
-        "unigrams.tsv",
-        "valid_words.fc.gz",
-        "valid_words.tsv.gz",
-        "valid_words.tsv",
-        "bigrams.tsv.gz",
-        "bigrams.tsv",
-        "manifest.json",
-    }
-
+    # Restore target directory mode before publishing (mkdtemp creates 0o700!)
     if out_resolved.exists():
-        # Preserve static files (such as model/LICENSE) in the new bundle before swap
-        for item in out_resolved.iterdir():
-            if item.name in generated_names or item.name.startswith(".build_"):
-                continue
-            dst = stage_dir / item.name
-            if not dst.exists():
-                if item.is_dir():
-                    shutil.copytree(item, dst)
-                else:
-                    shutil.copy2(item, dst)
+        target_mode = stat.S_IMODE(out_resolved.stat().st_mode)
+    else:
+        target_mode = 0o755
+    os.chmod(stage_dir, target_mode)
 
+    if not out_resolved.exists():
+        do_rename(stage_dir, out_resolved)
+        return "rename_new"
+
+    # Primary path on Linux: single atomic kernel syscall RENAME_EXCHANGE (no missing-path window!)
+    try:
+        do_exchange(stage_dir, out_resolved)
+        # stage_dir now points to the previous out_dir; clean it up safely.
+        shutil.rmtree(stage_dir, ignore_errors=True)
+        return "rename_exchange"
+    except OSError as exc:
+        if exc.errno not in (errno_mod.ENOSYS, errno_mod.EINVAL, errno_mod.EOPNOTSUPP):
+            raise
+
+    # Portable fallback for non-Linux OS or filesystems lacking RENAME_EXCHANGE
     backup_dir: Path | None = None
     moved_old = False
     try:
-        if out_resolved.exists():
-            # Create unique sibling backup path on the same filesystem
-            tmp_backup = Path(tempfile.mkdtemp(prefix=f".{out_resolved.name}.backup_", dir=str(parent)))
-            tmp_backup.rmdir()
-            backup_dir = tmp_backup
-            do_rename(out_resolved, backup_dir)
-            moved_old = True
+        tmp_backup = Path(tempfile.mkdtemp(prefix=f".{out_resolved.name}.backup_", dir=str(parent)))
+        tmp_backup.rmdir()
+        backup_dir = tmp_backup
+        do_rename(out_resolved, backup_dir)
+        moved_old = True
         do_rename(stage_dir, out_resolved)
     except BaseException:
         if moved_old and backup_dir is not None and backup_dir.exists() and not out_resolved.exists():
@@ -372,6 +454,7 @@ def publish_staged_model(
     else:
         if backup_dir is not None and backup_dir.exists():
             shutil.rmtree(backup_dir, ignore_errors=True)
+    return "backup_swap"
 
 
 def encode_front_coded(sorted_words: list[str]) -> bytes:
@@ -552,12 +635,17 @@ def main() -> int:
         except Exception:
             dict_pkg_ver = "2.4.417150.4580142"
 
+        # Preserve static files (LICENSE) and existing user overlay tables (whitelist/overrides)
+        # BEFORE computing manifest.json so the manifest always matches the final directory!
+        extra_licenses = prepare_stage_extras(stage_dir, args.out_dir)
+
         file_licenses = {
             "unigrams.tsv.gz": "CC-BY-SA-3.0",
             "valid_words.fc.gz": "CC-BY-SA-3.0",
         }
         if bigrams:
             file_licenses["bigrams.tsv.gz"] = "CC-BY-SA-3.0"
+        file_licenses.update(extra_licenses)
 
         engine_min_ver = args.engine_min_version or ("0.2.0" if bigrams else "0.1.0")
 
