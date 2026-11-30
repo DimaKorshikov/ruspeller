@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"fmt"
 	"io"
 	"math"
 	"sort"
@@ -79,6 +80,11 @@ func buildUnigramModel(unigrams map[string]uint32, validOnly []string) *unigramM
 // buildUnigramModelWithValidSet builds the unigram & SymSpell arenas while attaching
 // an existing immutable pointer-free compactValidSet in O(1).
 func buildUnigramModelWithValidSet(unigrams map[string]uint32, validSet *compactValidSet) *unigramModel {
+	m, _ := buildUnigramModelWithValidSetChecked(unigrams, validSet, defaultModelLoadLimits)
+	return m
+}
+
+func buildUnigramModelWithValidSetChecked(unigrams map[string]uint32, validSet *compactValidSet, limits modelLoadLimits) (*unigramModel, error) {
 	type rawEntry struct {
 		word string
 		freq uint32
@@ -170,6 +176,22 @@ func buildUnigramModelWithValidSet(unigrams map[string]uint32, validSet *compact
 	if bucketCap < 32 {
 		bucketCap = 32
 	}
+	// Check derived delete-index memory budget BEFORE allocating buckets, postings, and bloom!
+	if limits.maxDeleteIndexBytes > 0 {
+		minBloomBits := uint64(nKeys) * 10
+		if minBloomBits < 1024 {
+			minBloomBits = 1024
+		}
+		bloomBits := uint64(1)
+		for bloomBits < minBloomBits {
+			bloomBits <<= 1
+		}
+		estBytes := uint64(bucketCap)*16 + uint64(totalPostings)*4 + bloomBits/8
+		if estBytes > uint64(limits.maxDeleteIndexBytes) {
+			return nil, fmt.Errorf("%w: derived SymSpell delete index (%d bytes) exceeds limit (%d bytes)",
+				ErrModelLimitExceeded, estBytes, limits.maxDeleteIndexBytes)
+		}
+	}
 	bloom := newBloomFilter(nKeys)
 	buckets := make([]deleteBucket, bucketCap)
 	postings := make([]uint32, totalPostings)
@@ -244,7 +266,7 @@ func buildUnigramModelWithValidSet(unigrams map[string]uint32, validSet *compact
 		validSet:   validSet,
 		unigramCnt: len(indexedIDs),
 		maxFreq:    maxFreq,
-	}
+	}, nil
 }
 
 // collectPrefixDeleteHashes generates 64-bit hashes of the prefix and all 1..maxEdit
@@ -320,12 +342,12 @@ func (m *unigramModel) suggestTypo(word string, opts Options) ([]Candidate, floa
 		return nil, 0, false
 	}
 	q := normalizeKey(word)
-	if !isPureCyrillicWord(q) || strings.ContainsRune(q, '-') {
+	if len(q) > 128 || !isPureCyrillicWord(q) || strings.ContainsRune(q, '-') {
 		return nil, 0, false
 	}
 	qRunes := []rune(q)
 	qLen := len(qRunes)
-	if qLen < 3 {
+	if qLen < 3 || qLen > 64 {
 		return nil, 0, false
 	}
 
@@ -544,9 +566,13 @@ func (m *unigramModel) suggestCollapsedRepeats(qRunes []rune, opts Options) ([]C
 	return cands, 0.92, false
 }
 
-// parseUnigramsTSV parses a plain or gzipped TSV of "word<TAB>freq" (or single-column word list).
-func parseUnigramsTSV(data []byte) (map[string]uint32, int, error) {
-	r, closer, err := maybeGunzip(data)
+// parseUnigramsTSV parses a plain or gzipped TSV of "word<TAB>freq" (or single-column word list)
+// with UTF-8 validation, strict frequency parsing, and resource budgets.
+func parseUnigramsTSV(data []byte, maxEntries int, limits modelLoadLimits) (map[string]uint32, int, error) {
+	if maxEntries <= 0 || maxEntries > limits.maxUnigramEntries {
+		maxEntries = limits.maxUnigramEntries
+	}
+	r, closer, err := limitedDecompressReader(data, limits)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -554,83 +580,137 @@ func parseUnigramsTSV(data []byte) (map[string]uint32, int, error) {
 
 	out := make(map[string]uint32, 4096)
 	rawLines := 0
+	lineNo := 0
+	arenaBytes := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		lineNo++
+		rawBytes := sc.Bytes()
+		if !utf8.Valid(rawBytes) {
+			return nil, 0, fmt.Errorf("ruspell: unigrams line %d contains invalid UTF-8", lineNo)
+		}
+		line := strings.TrimSpace(string(rawBytes))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		word, rest, hasTab := strings.Cut(line, "\t")
 		word = strings.TrimSpace(word)
 		if word == "" {
-			continue
+			return nil, 0, fmt.Errorf("ruspell: unigrams line %d has empty word", lineNo)
+		}
+		if rawLines >= maxEntries {
+			return nil, 0, fmt.Errorf("%w: unigrams entry count exceeds limit %d", ErrModelLimitExceeded, maxEntries)
 		}
 		rawLines++
 		var freq uint32 = 1
 		if hasTab {
-			if fStr, _, _ := strings.Cut(strings.TrimSpace(rest), "\t"); fStr != "" {
-				if v, err := strconv.ParseUint(fStr, 10, 32); err == nil {
-					freq = uint32(v)
-				}
+			fStr, _, _ := strings.Cut(strings.TrimSpace(rest), "\t")
+			if fStr == "" {
+				return nil, 0, fmt.Errorf("ruspell: unigrams line %d missing frequency", lineNo)
 			}
+			v, err := strconv.ParseUint(fStr, 10, 32)
+			if err != nil || v == 0 {
+				return nil, 0, fmt.Errorf("ruspell: unigrams line %d invalid frequency %q", lineNo, fStr)
+			}
+			freq = uint32(v)
 		}
 		norm := normalizeKey(word)
-		if prev := out[norm]; freq > prev {
+		if len(norm) == 0 || len(norm) > maxModelWordBytes {
+			return nil, 0, fmt.Errorf("ruspell: unigrams line %d word length %d exceeds max %d", lineNo, len(norm), maxModelWordBytes)
+		}
+		if !isPureCyrillicWord(norm) || strings.ContainsRune(norm, '-') {
+			// Skip non-indexable tokens here so len(out) matches exact active unigram count
+			continue
+		}
+		if prev, exists := out[norm]; !exists {
+			arenaBytes += len(norm)
+			if arenaBytes > limits.maxArenaBytes {
+				return nil, 0, fmt.Errorf("%w: unigrams arena size exceeds %d bytes", ErrModelLimitExceeded, limits.maxArenaBytes)
+			}
+			out[norm] = freq
+		} else if freq > prev {
 			out[norm] = freq
 		}
 	}
-	return out, rawLines, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out, rawLines, nil
 }
 
-// parseWordList parses a plain or gzipped line- or TSV-formatted list (uses column 0).
-func parseWordList(data []byte) ([]string, error) {
-	r, closer, err := maybeGunzip(data)
+// parseWordList parses a plain or gzipped line- or TSV-formatted list (uses column 0) with resource budgets.
+func parseWordList(data []byte, maxEntries int, limits modelLoadLimits) ([]string, error) {
+	if maxEntries <= 0 || maxEntries > limits.maxListEntries {
+		maxEntries = limits.maxListEntries
+	}
+	r, closer, err := limitedDecompressReader(data, limits)
 	if err != nil {
 		return nil, err
 	}
 	defer closer()
 
 	var words []string
+	lineNo := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		lineNo++
+		rawBytes := sc.Bytes()
+		if !utf8.Valid(rawBytes) {
+			return nil, fmt.Errorf("ruspell: word list line %d contains invalid UTF-8", lineNo)
+		}
+		line := strings.TrimSpace(string(rawBytes))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		col0, _, _ := strings.Cut(line, "\t")
 		col0 = strings.TrimSpace(col0)
 		if col0 != "" {
+			if len(words) >= maxEntries {
+				return nil, fmt.Errorf("%w: word list exceeds limit %d", ErrModelLimitExceeded, maxEntries)
+			}
 			words = append(words, col0)
 		}
 	}
 	return words, sc.Err()
 }
 
-// parseOverridesTSV parses "wrong<TAB>right" override lines.
-func parseOverridesTSV(data []byte) (map[string]string, error) {
-	r, closer, err := maybeGunzip(data)
+// parseOverridesTSV parses "wrong<TAB>right" override lines with resource budgets.
+func parseOverridesTSV(data []byte, maxEntries int, limits modelLoadLimits) (map[string]string, error) {
+	if maxEntries <= 0 || maxEntries > limits.maxListEntries {
+		maxEntries = limits.maxListEntries
+	}
+	r, closer, err := limitedDecompressReader(data, limits)
 	if err != nil {
 		return nil, err
 	}
 	defer closer()
 
 	out := make(map[string]string)
+	lineNo := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		lineNo++
+		rawBytes := sc.Bytes()
+		if !utf8.Valid(rawBytes) {
+			return nil, fmt.Errorf("ruspell: overrides line %d contains invalid UTF-8", lineNo)
+		}
+		line := strings.TrimSpace(string(rawBytes))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		k, v, ok := strings.Cut(line, "\t")
 		if !ok {
-			continue
+			return nil, fmt.Errorf("ruspell: overrides line %d missing TAB separator", lineNo)
 		}
 		k = normalizeKey(strings.TrimSpace(k))
 		v = strings.TrimSpace(v)
 		if k != "" && v != "" {
+			if len(out) >= maxEntries {
+				return nil, fmt.Errorf("%w: overrides exceeds limit %d", ErrModelLimitExceeded, maxEntries)
+			}
 			out[k] = v
 		}
 	}

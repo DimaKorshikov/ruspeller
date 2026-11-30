@@ -1,0 +1,63 @@
+Bundled Model Data License (`model/`)
+=====================================
+
+While the `ruspell` Go source code is licensed under the MIT License (see root
+`../LICENSE`), the bundled Russian dictionary and frequency files in this
+directory (`valid_words.fc.gz` and `unigrams.tsv.gz`) incorporate canonical
+inflected Russian wordforms derived from OpenCorpora and are distributed under:
+
+  Creative Commons Attribution-ShareAlike 3.0 Unported (CC-BY-SA-3.0)
+  https://creativecommons.org/licenses/by-sa/3.0/
+  https://creativecommons.org/licenses/by-sa/3.0/legalcode
+
+Attribution & Summary of Changes
+--------------------------------
+1. OpenCorpora Russian Dictionary (https://opencorpora.org/) via
+   `pymorphy3-dicts-ru` v2.4.417150.4580142
+   (https://github.com/no-plagiarism/pymorphy3-dicts), data licensed under
+   CC-BY-SA-3.0.
+   Changes: extracted canonical Cyrillic forms (`ё -> е` folded), filtered out
+   `Erro`, `Dist`, and `Abbr` grammatical tags, removed explicit typo entries,
+   partitioned into `unigrams.tsv.gz` (top 65,000 forms with 64-step
+   logarithmically quantized aggregated written-Russian frequencies; no raw
+   texts, no ASR transcripts) and `valid_words.fc.gz` (remaining canonical forms
+   in deterministic `front-coded-v1` gzip-9 format).
+
+2. Curated modern Russian 2018-2026 lexicon from `rulemma`
+   (https://github.com/DimaKorshikov/rulemma):
+
+   MIT License
+   Copyright (c) 2026 Dmitry Korshikov and Gemini (Коршиков Дмитрий и Gemini)
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+3. Curated Russian SI/IT unit names based on Unicode CLDR 49
+   (https://cldr.unicode.org/), Unicode License v3
+   (https://www.unicode.org/license.txt):
+
+   Copyright © 1991-2026 Unicode, Inc.
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of data files and any associated documentation (the "Data Files") or software
+   and any associated documentation (the "Software") to deal in the Data Files
+   or Software without restriction, including without limitation the rights to
+   use, copy, modify, merge, publish, distribute, and/or sell copies of the Data
+   Files or Software, and to permit persons to whom the Data Files or Software
+   are furnished to do so, provided that either (a) this copyright and permission
+   notice appear with all copies of the Data Files or Software, or (b) this
+   copyright and permission notice appear in associated Documentation.
+   THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+   THIRD PARTY RIGHTS.
+
+Full legal texts and provenance details are provided in `../THIRD_PARTY_LICENSES`
+and `manifest.json`.

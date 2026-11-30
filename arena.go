@@ -3,11 +3,79 @@ package ruspell
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"fmt"
 	"hash/maphash"
+	"io"
+	"math"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
 )
+
+// ErrModelLimitExceeded is returned when a model file or decompressed stream exceeds
+// the safety resource budget (compressed size, decompressed size, entry count, or arena size).
+var ErrModelLimitExceeded = errors.New("ruspell: model resource limit exceeded")
+
+const (
+	maxModelWordBytes = 255
+	maxModelWordRunes = 255
+)
+
+type modelLoadLimits struct {
+	maxManifestBytes     int
+	maxCompressedBytes   int
+	maxDecompressedBytes int64
+	maxUnigramEntries    int
+	maxValidWordEntries  int
+	maxListEntries       int
+	maxArenaBytes        int
+	maxDeleteIndexBytes  int
+}
+
+var defaultModelLoadLimits = modelLoadLimits{
+	maxManifestBytes:     1 << 20,   // 1 MiB
+	maxCompressedBytes:   32 << 20,  // 32 MiB
+	maxDecompressedBytes: 128 << 20, // 128 MiB
+	maxUnigramEntries:    500_000,
+	maxValidWordEntries:  5_000_000,
+	maxListEntries:       1_000_000,
+	maxArenaBytes:        64 << 20,  // 64 MiB
+	maxDeleteIndexBytes:  128 << 20, // 128 MiB
+}
+
+var activeLoadLimits = defaultModelLoadLimits
+
+type limitCheckedReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *limitCheckedReader) Read(p []byte) (int, error) {
+	if l.remaining < 0 {
+		return 0, ErrModelLimitExceeded
+	}
+	if int64(len(p)) > l.remaining+1 {
+		p = p[:l.remaining+1]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	if l.remaining < 0 {
+		return 0, fmt.Errorf("%w: decompressed stream exceeds limit", ErrModelLimitExceeded)
+	}
+	return n, err
+}
+
+func limitedDecompressReader(data []byte, limits modelLoadLimits) (io.Reader, func(), error) {
+	if len(data) > limits.maxCompressedBytes {
+		return nil, func() {}, fmt.Errorf("%w: compressed payload %d > %d bytes", ErrModelLimitExceeded, len(data), limits.maxCompressedBytes)
+	}
+	r, closer, err := maybeGunzip(data)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return &limitCheckedReader{r: r, remaining: limits.maxDecompressedBytes}, closer, nil
+}
 
 // Hardware-accelerated hash seed (runtime AES-NI on x86_64/arm64, zero allocations).
 var arenaHashSeed = maphash.MakeSeed()
@@ -346,8 +414,9 @@ func (v *compactValidSet) contains(norm string) bool {
 	return false
 }
 
-func sortValidBuckets(v *compactValidSet) {
+func sortAndDedupValidBuckets(v *compactValidSet) int {
 	s := v.suffixes
+	write := uint32(0)
 	for b := 0; b < 65536; b++ {
 		start := v.offsets[b]
 		end := v.offsets[b+1]
@@ -361,7 +430,18 @@ func sortValidBuckets(v *compactValidSet) {
 			}
 			s[j] = key
 		}
+		v.offsets[b] = write
+		for i := start; i < end; i++ {
+			if i == start || s[i] != s[i-1] {
+				s[write] = s[i]
+				write++
+			}
+		}
 	}
+	v.offsets[65536] = write
+	v.suffixes = s[:write]
+	v.count = int(write)
+	return int(write)
 }
 
 func buildValidSetFromWords(words []string) *compactValidSet {
@@ -404,14 +484,15 @@ func buildValidSetFromWords(words []string) *compactValidSet {
 		cursor[b]++
 	}
 	v.count = total
-	sortValidBuckets(v)
+	sortAndDedupValidBuckets(v)
 	return v
 }
 
 // streamWordHashes decodes plain TSV or front-coded-v1 (optionally gzipped) word lists
-// with zero per-word heap allocations and invokes fn(hash64) for every entry.
-func streamWordHashes(data []byte, forceFrontCoded bool, fn func(h uint64)) (int, error) {
-	r, closer, err := maybeGunzip(data)
+// with zero per-word heap allocations, enforcing UTF-8 validity, prefix/length bounds,
+// and resource budgets before invoking fn(hash64) for every entry.
+func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits modelLoadLimits, fn func(h uint64)) (int, error) {
+	r, closer, err := limitedDecompressReader(data, limits)
 	if err != nil {
 		return 0, err
 	}
@@ -423,12 +504,16 @@ func streamWordHashes(data []byte, forceFrontCoded bool, fn func(h uint64)) (int
 	frontCoded := forceFrontCoded
 	firstLine := true
 	prevBytes := make([]byte, 0, 128)
-	var runeOff [257]uint16 // runeOff[k] = byte offset of k-th rune in prevBytes
+	var runeOff [maxModelWordRunes + 2]uint16 // runeOff[k] = byte offset of k-th rune in prevBytes
 	prevRuneLen := 0
-	var normBuf [512]byte
+	var candBytesBuf [maxModelWordBytes + 8]byte
+	var candOff [maxModelWordRunes + 2]uint16
+	var normBuf [maxModelWordBytes + 8]byte
 	count := 0
+	lineNo := 0
 
 	for sc.Scan() {
+		lineNo++
 		line := sc.Bytes()
 		// Fast trim CR/space without extra work
 		for len(line) > 0 && (line[len(line)-1] == '\r' || line[len(line)-1] == ' ') {
@@ -446,49 +531,91 @@ func streamWordHashes(data []byte, forceFrontCoded bool, fn func(h uint64)) (int
 		}
 		firstLine = false
 
+		if !utf8.Valid(line) {
+			return 0, fmt.Errorf("ruspell: line %d contains invalid UTF-8", lineNo)
+		}
+
 		var wordBytes []byte
 		if frontCoded {
 			pLen := 0
 			i := 0
 			for i < len(line) && line[i] >= '0' && line[i] <= '9' {
 				pLen = pLen*10 + int(line[i]-'0')
+				if pLen > maxModelWordRunes {
+					return 0, fmt.Errorf("ruspell: line %d front-coded prefix %d exceeds max %d", lineNo, pLen, maxModelWordRunes)
+				}
 				i++
 			}
+			if i == 0 {
+				return 0, fmt.Errorf("ruspell: line %d missing front-coded prefix length", lineNo)
+			}
 			if pLen > prevRuneLen {
-				pLen = prevRuneLen
+				return 0, fmt.Errorf("ruspell: line %d front-coded prefix %d exceeds previous word length %d", lineNo, pLen, prevRuneLen)
+			}
+			if pLen >= len(runeOff) {
+				return 0, fmt.Errorf("ruspell: line %d front-coded prefix %d out of range", lineNo, pLen)
 			}
 			bytePos := int(runeOff[pLen])
-			prevBytes = prevBytes[:bytePos]
-			prevRuneLen = pLen
+			if bytePos > len(prevBytes) {
+				return 0, fmt.Errorf("ruspell: line %d corrupt front-coded offset", lineNo)
+			}
 
+			// Decode into candidate buffer BEFORE mutating prevBytes / runeOff state
+			candBytes := append(candBytesBuf[:0], prevBytes[:bytePos]...)
+			candRuneLen := pLen
 			suffix := line[i:]
-			// Fast path: 2-byte lowercase Cyrillic UTF-8 (0xd0/0xd1 without 'ё' 0xd1 0x91)
+
 			for j := 0; j < len(suffix); {
 				b0 := suffix[j]
 				if b0 < 0x80 {
-					prevBytes = append(prevBytes, b0)
+					if len(candBytes)+1 > maxModelWordBytes || candRuneLen+1 > maxModelWordRunes {
+						return 0, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
+					}
+					candBytes = append(candBytes, b0)
 					j++
 				} else if (b0 == 0xd0 || b0 == 0xd1) && j+1 < len(suffix) {
+					if len(candBytes)+2 > maxModelWordBytes || candRuneLen+1 > maxModelWordRunes {
+						return 0, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
+					}
 					b1 := suffix[j+1]
 					if b0 == 0xd1 && b1 == 0x91 { // 'ё' -> 'е' (0xd0 0xb5)
-						prevBytes = append(prevBytes, 0xd0, 0xb5)
+						candBytes = append(candBytes, 0xd0, 0xb5)
 					} else {
-						prevBytes = append(prevBytes, b0, b1)
+						candBytes = append(candBytes, b0, b1)
 					}
 					j += 2
 				} else {
 					ru, sz := utf8.DecodeRune(suffix[j:])
+					if ru == utf8.RuneError && sz == 1 {
+						return 0, fmt.Errorf("ruspell: line %d invalid UTF-8 rune", lineNo)
+					}
 					if ru == 'ё' || ru == 'Ё' {
 						ru = 'е'
 					}
-					prevBytes = utf8.AppendRune(prevBytes, ru)
+					need := utf8.RuneLen(ru)
+					if len(candBytes)+need > maxModelWordBytes || candRuneLen+1 > maxModelWordRunes {
+						return 0, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
+					}
+					candBytes = utf8.AppendRune(candBytes, ru)
 					j += sz
 				}
-				prevRuneLen++
-				if prevRuneLen < len(runeOff) {
-					runeOff[prevRuneLen] = uint16(len(prevBytes))
+				candRuneLen++
+				if len(candBytes) > math.MaxUint16 {
+					return 0, fmt.Errorf("ruspell: line %d decoded word offset overflow", lineNo)
 				}
+				candOff[candRuneLen] = uint16(len(candBytes))
 			}
+
+			if len(candBytes) == 0 {
+				return 0, fmt.Errorf("ruspell: line %d decoded empty front-coded word", lineNo)
+			}
+
+			// Commit validated state to prevBytes / runeOff
+			prevBytes = append(prevBytes[:0], candBytes...)
+			for k := pLen + 1; k <= candRuneLen; k++ {
+				runeOff[k] = candOff[k]
+			}
+			prevRuneLen = candRuneLen
 			wordBytes = prevBytes
 		} else {
 			col0 := line
@@ -498,70 +625,91 @@ func streamWordHashes(data []byte, forceFrontCoded bool, fn func(h uint64)) (int
 			if len(col0) == 0 {
 				continue
 			}
-			// Fast path: already lowercase without 'ё'
 			needsNorm := false
 			for j := 0; j < len(col0); j++ {
 				c := col0[j]
 				if (c >= 'A' && c <= 'Z') || c == 0xd0 || c == 0xd1 {
-					// Check Cyrillic uppercase or ё via slow path only if needed
 					needsNorm = true
 					break
 				}
 			}
 			if needsNorm {
 				s := normalizeKey(string(col0))
-				if len(s) == 0 || len(s) > 255 {
+				if len(s) == 0 {
 					continue
+				}
+				if len(s) > maxModelWordBytes {
+					return 0, fmt.Errorf("ruspell: line %d word length %d exceeds max %d", lineNo, len(s), maxModelWordBytes)
 				}
 				wordBytes = append(normBuf[:0], s...)
 			} else {
+				if len(col0) > maxModelWordBytes {
+					return 0, fmt.Errorf("ruspell: line %d word length %d exceeds max %d", lineNo, len(col0), maxModelWordBytes)
+				}
 				wordBytes = col0
 			}
 		}
 
-		if len(wordBytes) == 0 || len(wordBytes) > 255 {
-			continue
+		if maxEntries > 0 && count >= maxEntries {
+			return 0, fmt.Errorf("%w: valid_words entry count exceeds limit %d", ErrModelLimitExceeded, maxEntries)
 		}
 		fn(hashBytes(wordBytes))
 		count++
 	}
-	return count, sc.Err()
+	if err := sc.Err(); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // parseValidSetFromBytes constructs a pointer-free 48-bit compactValidSet directly
 // from plain or gzipped TSV / front-coded-v1 data in two streaming passes (zero word-string heap bloat).
-func parseValidSetFromBytes(data []byte, filename string) (*compactValidSet, int, error) {
+// Returns (validSet, rawEntryCount, uniqueEntryCount, err).
+func parseValidSetFromBytes(data []byte, filename string, maxEntries int, limits modelLoadLimits) (*compactValidSet, int, int, error) {
+	if maxEntries <= 0 || maxEntries > limits.maxValidWordEntries {
+		maxEntries = limits.maxValidWordEntries
+	}
 	forceFC := strings.HasSuffix(filename, ".fc") || strings.HasSuffix(filename, ".fc.gz")
 	var counts [65536]uint32
-	total, err := streamWordHashes(data, forceFC, func(h uint64) {
+	total, err := streamWordHashes(data, forceFC, maxEntries, limits, func(h uint64) {
 		counts[h>>48]++
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	if total == 0 {
-		return nil, 0, nil
+		return nil, 0, 0, nil
+	}
+	if total > math.MaxInt32 {
+		return nil, 0, 0, fmt.Errorf("%w: valid_words count %d exceeds int32", ErrModelLimitExceeded, total)
 	}
 
 	v := &compactValidSet{count: total}
-	var off uint32
+	var off uint64
 	for b := 0; b < 65536; b++ {
-		v.offsets[b] = off
-		off += counts[b]
+		v.offsets[b] = uint32(off)
+		off += uint64(counts[b])
+		if off > math.MaxUint32 {
+			return nil, 0, 0, fmt.Errorf("%w: valid_words offset overflow", ErrModelLimitExceeded)
+		}
 	}
-	v.offsets[65536] = off
+	v.offsets[65536] = uint32(off)
 	v.suffixes = make([]uint32, total)
 	var cursor [65536]uint32
 	copy(cursor[:], v.offsets[:65536])
 
-	if _, err := streamWordHashes(data, forceFC, func(h uint64) {
+	pass2Total, err := streamWordHashes(data, forceFC, maxEntries, limits, func(h uint64) {
 		b := h >> 48
 		v.suffixes[cursor[b]] = uint32(h)
 		cursor[b]++
-	}); err != nil {
-		return nil, 0, err
+	})
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if pass2Total != total {
+		return nil, 0, 0, fmt.Errorf("ruspell: inconsistent valid_words pass counts (%d vs %d)", total, pass2Total)
 	}
 
-	sortValidBuckets(v)
-	return v, total, nil
+	uniqueCnt := sortAndDedupValidBuckets(v)
+	return v, total, uniqueCnt, nil
 }

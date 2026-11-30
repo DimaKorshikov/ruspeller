@@ -1,6 +1,9 @@
 package ruspell
 
-import "math"
+import (
+	"math"
+	"unicode/utf8"
+)
 
 // Weighted edit costs for the Russian Noisy Channel error model P(typo | w).
 const (
@@ -110,13 +113,30 @@ func substitutionCost(a, b rune) float64 {
 	return costGenericSub
 }
 
-// WeightedEditCost computes the Optimal String Alignment (restricted Damerau-Levenshtein)
+// maxWeightedEditRunes caps exact DP matrix dimensions in WeightedEditCost so
+// pathological caller inputs cannot trigger quadratic CPU/memory DoS.
+const maxWeightedEditRunes = 256
+
+// WeightedEditCost computes the exact Optimal String Alignment (restricted Damerau-Levenshtein)
 // distance between lowercase Russian words a (observed typo) and b (candidate word),
 // incorporating ЙЦУКЕН keyboard adjacency, Russian phonetic pairs, double-letter edits,
 // and adjacent transpositions.
+//
+// For inputs up to 256 runes, the exact OSA cost is computed. If either input exceeds
+// 256 runes (or 1024 UTF-8 bytes), WeightedEditCost returns a linear upper bound
+// max(len(a), len(b)) * costInsert in O(1) extra memory to guard against quadratic DoS.
 func WeightedEditCost(a, b string) float64 {
 	if a == b {
 		return 0
+	}
+	// Fast DoS guard before rune slice allocation for oversized strings
+	if len(a) > maxWeightedEditRunes*4 || len(b) > maxWeightedEditRunes*4 {
+		na := utf8.RuneCountInString(a)
+		nb := utf8.RuneCountInString(b)
+		if na > nb {
+			return float64(na) * costInsert
+		}
+		return float64(nb) * costInsert
 	}
 	ra := []rune(a)
 	rb := []rune(b)
@@ -126,6 +146,12 @@ func WeightedEditCost(a, b string) float64 {
 	}
 	if nb == 0 {
 		return float64(na) * costDelete
+	}
+	if na > maxWeightedEditRunes || nb > maxWeightedEditRunes {
+		if na > nb {
+			return float64(na) * costInsert
+		}
+		return float64(nb) * costInsert
 	}
 
 	// Fast stack-friendly DP buffer for typical word lengths (<= 32 runes)

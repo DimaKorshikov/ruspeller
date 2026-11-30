@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -440,24 +442,32 @@ func TestStrictLoadManifestAndCloneLoadTable(t *testing.T) {
 		t.Fatalf("corrupted LoadTable damaged working model: %+v", st)
 	}
 
-	// Concurrent reads + LoadTable under -race
+	// Concurrent reads + LoadTable under -race (verifying writer errors and consistent outputs)
 	var wg sync.WaitGroup
+	errCh := make(chan error, 1)
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 100; j++ {
-				_ = base.Fix("телеыон ghbdtn")
-				_ = tenantA.Fix("макита телеыон")
+				if got := base.Fix("телеыон ghbdtn"); got != "телефон привет" {
+					t.Errorf("concurrent base.Fix = %q, want %q", got, "телефон привет")
+				}
+				if got := tenantA.Fix("макита телеыон"); got != "макита телефон" {
+					t.Errorf("concurrent tenantA.Fix = %q, want %q", got, "макита телефон")
+				}
 			}
 		}()
 	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_ = tenantA.LoadTable("valid_words.tsv", []byte("сяоми\nрофлит\nвайб\n"))
+		errCh <- tenantA.LoadTable("valid_words.tsv", []byte("сяоми\nрофлит\nвайб\n"))
 	}()
 	wg.Wait()
+	if err := <-errCh; err != nil {
+		t.Fatalf("concurrent tenantA.LoadTable failed: %v", err)
+	}
 
 	inputs := make([]string, 300)
 	for i := range inputs {
@@ -539,6 +549,332 @@ func TestBundledModelGate(t *testing.T) {
 	}
 	t.Logf("BundledModelGate OK: version=%s unigrams=%d valid_words=%d delete_keys=%d",
 		st.ModelVersion, st.Unigrams, st.ValidWords, st.DeleteKeys)
+}
+
+func TestFrontCodedCorruptionNoPanic(t *testing.T) {
+	base := NewWithUnigrams(map[string]uint32{"телефон": 1000, "привет": 1000}, nil)
+	if got := base.Fix("телеыон"); got != "телефон" {
+		t.Fatalf("precondition failed: %q", got)
+	}
+
+	malformed := map[string][]byte{
+		"oversized_then_high_prefix": []byte("# front-coded-v1\n0" + strings.Repeat("а", 300) + "\n300б\n"),
+		"missing_prefix_digit":       []byte("# front-coded-v1\nпривет\n"),
+		"prefix_exceeds_prev":        []byte("# front-coded-v1\n0кот\n9а\n"),
+		"prefix_decimal_overflow":    []byte("# front-coded-v1\n0кот\n9999999999999999999999а\n"),
+		"invalid_utf8":               []byte("# front-coded-v1\n0\xff\xfe\xfd\n"),
+		"empty_decoded_word":         []byte("# front-coded-v1\n0\n"),
+		"truncated_gzip":             {0x1f, 0x8b, 0x08, 0x00, 0x00},
+	}
+
+	for name, payload := range malformed {
+		fname := "valid_words.fc"
+		if name == "truncated_gzip" {
+			fname = "valid_words.fc.gz"
+		}
+		if _, err := LoadMemory(map[string][]byte{fname: payload}); err == nil {
+			t.Errorf("LoadMemory(%s): expected error, got nil", name)
+		}
+		if _, err := LoadFS(NewMemoryFS(map[string][]byte{fname: payload})); err == nil {
+			t.Errorf("LoadFS(%s): expected error, got nil", name)
+		}
+		if err := base.LoadTable(fname, payload); err == nil {
+			t.Errorf("LoadTable(%s): expected error, got nil", name)
+		}
+		if got := base.Fix("телеыон"); got != "телефон" {
+			t.Fatalf("LoadTable(%s) damaged existing Fix behavior: got %q", name, got)
+		}
+	}
+}
+
+func TestModelResourceBudgetsAndDoSGuards(t *testing.T) {
+	// Tight resource limits must fail fast with ErrModelLimitExceeded
+	orig := activeLoadLimits
+	t.Cleanup(func() { activeLoadLimits = orig })
+
+	activeLoadLimits = modelLoadLimits{
+		maxManifestBytes:     256,
+		maxCompressedBytes:   64,
+		maxDecompressedBytes: 128,
+		maxUnigramEntries:    3,
+		maxValidWordEntries:  3,
+		maxListEntries:       3,
+		maxArenaBytes:        64,
+		maxDeleteIndexBytes:  1024 * 1024,
+	}
+
+	if _, err := LoadMemory(map[string][]byte{"unigrams.tsv": []byte(strings.Repeat("а\t1\n", 30))}); !errors.Is(err, ErrModelLimitExceeded) {
+		t.Errorf("expected ErrModelLimitExceeded for oversized compressed payload, got %v", err)
+	}
+
+	// Zip-bomb: small compressed gzip that decompresses beyond 128 bytes
+	var bomb bytes.Buffer
+	gz := gzip.NewWriter(&bomb)
+	_, _ = gz.Write([]byte(strings.Repeat("слово\t10\n", 40)))
+	_ = gz.Close()
+	if _, err := LoadMemory(map[string][]byte{"unigrams.tsv.gz": bomb.Bytes()}); !errors.Is(err, ErrModelLimitExceeded) {
+		t.Errorf("expected ErrModelLimitExceeded for decompressed gzip limit, got %v", err)
+	}
+
+	// Entry count limit
+	activeLoadLimits.maxCompressedBytes = 4096
+	activeLoadLimits.maxDecompressedBytes = 4096
+	if _, err := LoadMemory(map[string][]byte{"unigrams.tsv": []byte("один\t1\nдва\t2\nтри\t3\nчетыре\t4\n")}); !errors.Is(err, ErrModelLimitExceeded) {
+		t.Errorf("expected ErrModelLimitExceeded for unigrams entry limit, got %v", err)
+	}
+	if _, err := LoadMemory(map[string][]byte{"valid_words.tsv": []byte("один\nдва\nтри\nчетыре\n")}); !errors.Is(err, ErrModelLimitExceeded) {
+		t.Errorf("expected ErrModelLimitExceeded for valid_words entry limit, got %v", err)
+	}
+
+	// Invalid frequencies in TSV must error rather than silently defaulting to 1
+	activeLoadLimits = orig
+	if _, err := LoadMemory(map[string][]byte{"unigrams.tsv": []byte("привет\tnotanumber\n")}); err == nil {
+		t.Error("expected error for non-numeric frequency in unigrams.tsv")
+	}
+	if _, err := LoadMemory(map[string][]byte{"unigrams.tsv": []byte("привет\t0\n")}); err == nil {
+		t.Error("expected error for zero frequency in unigrams.tsv")
+	}
+
+	// Derived SymSpell delete-index budget must stop oversized allocation cleanly
+	activeLoadLimits = orig
+	activeLoadLimits.maxDeleteIndexBytes = 128
+	if _, err := LoadMemory(map[string][]byte{"unigrams.tsv": []byte("телефон\t100\nмонитор\t100\nпрограмма\t100\n")}); !errors.Is(err, ErrModelLimitExceeded) {
+		t.Errorf("expected ErrModelLimitExceeded for derived SymSpell delete-index budget, got %v", err)
+	}
+	activeLoadLimits = orig
+
+	// Exact WeightedEditCost for 100-rune words with 1 trailing edit (must equal costGenericSub=1.2, NOT linear fallback!)
+	long100A := strings.Repeat("а", 99) + "к"
+	long100B := strings.Repeat("а", 99) + "м"
+	if c := WeightedEditCost(long100A, long100B); c < costGenericSub-0.01 || c > costGenericSub+0.01 {
+		t.Errorf("WeightedEditCost(100-rune 1-sub) = %v, want %v", c, costGenericSub)
+	}
+	// Oversized strings (> 256 runes) use O(1) bounded linear fallback without hanging
+	hugeA := strings.Repeat("а", 2000)
+	hugeB := strings.Repeat("б", 2000)
+	if c := WeightedEditCost(hugeA, hugeB); c <= 0 {
+		t.Errorf("expected positive fallback cost for huge strings, got %v", c)
+	}
+	eng := NewWithUnigrams(map[string]uint32{"телефон": 1000}, nil)
+	if got := eng.Fix(hugeA); got != hugeA {
+		t.Errorf("expected oversized token to remain unchanged")
+	}
+}
+
+func TestStrictManifestImmutabilityAndAtomicVersionSwap(t *testing.T) {
+	// Minimal manifest without tables/hashes/counts MUST fail
+	if _, err := LoadMemory(map[string][]byte{"manifest.json": []byte(`{"schema_version":1}`)}); err == nil {
+		t.Fatal("expected error for bare manifest.json without files/hashes/counts")
+	}
+
+	// Invalid SemVer forms in engine_min_version MUST fail
+	for _, badVer := range []string{"-1.0.0", "+0.1.0", "01.0.0", "0.1.0-", "0.1.1+", "0.1.1-01", "99.9.9", "abc"} {
+		badM, _ := json.Marshal(Manifest{
+			SchemaVersion:    1,
+			ModelVersion:     "2026.11.2",
+			EngineMinVersion: badVer,
+			Files:            map[string]string{"unigrams": "unigrams.tsv"},
+			Counts:           map[string]int{"unigrams": 1},
+			SHA256:           map[string]string{"unigrams.tsv": strings.Repeat("a", 64)},
+		})
+		if _, err := LoadMemory(map[string][]byte{
+			"manifest.json": badM,
+			"unigrams.tsv":  []byte("привет\t10\n"),
+		}); err == nil {
+			t.Errorf("expected error for engine_min_version=%q", badVer)
+		}
+	}
+	// SemVer 2.0 numeric prerelease ordering: alpha.10 > alpha.2
+	if ok, err := engineSatisfiesMinVersion("0.1.1-alpha.10", "0.1.1-alpha.2"); err != nil || !ok {
+		t.Errorf("expected 0.1.1-alpha.10 >= 0.1.1-alpha.2, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := engineSatisfiesMinVersion("0.1.1-alpha.2", "0.1.1-alpha.10"); err != nil || ok {
+		t.Errorf("expected 0.1.1-alpha.2 < 0.1.1-alpha.10, got ok=%v err=%v", ok, err)
+	}
+
+	// Non-Cyrillic unigram rejected so Manifest().Counts never disagrees with Stats().Unigrams
+	latinUni := []byte("abc\t1\n")
+	latinSum := sha256.Sum256(latinUni)
+	latinMan, _ := json.Marshal(Manifest{
+		SchemaVersion:    1,
+		ModelVersion:     "2026.11.2",
+		EngineMinVersion: "0.1.0",
+		Files:            map[string]string{"unigrams": "unigrams.tsv"},
+		Counts:           map[string]int{"unigrams": 1},
+		SHA256:           map[string]string{"unigrams.tsv": hex.EncodeToString(latinSum[:])},
+	})
+	if _, err := LoadMemory(map[string][]byte{"manifest.json": latinMan, "unigrams.tsv": latinUni}); err == nil {
+		t.Fatal("expected count mismatch when non-indexable Latin unigram is filtered out")
+	}
+
+	// Duplicate valid_words entries must fail strict manifest count validation
+	dupVal := []byte("макита\nмакита\n")
+	dupSum := sha256.Sum256(dupVal)
+	dupMan, _ := json.Marshal(Manifest{
+		SchemaVersion:    1,
+		ModelVersion:     "2026.11.2",
+		EngineMinVersion: "0.1.0",
+		Files:            map[string]string{"valid_words": "valid_words.tsv"},
+		Counts:           map[string]int{"valid_words": 2},
+		SHA256:           map[string]string{"valid_words.tsv": hex.EncodeToString(dupSum[:])},
+	})
+	if _, err := LoadMemory(map[string][]byte{"manifest.json": dupMan, "valid_words.tsv": dupVal}); err == nil {
+		t.Fatal("expected count mismatch when valid_words contains duplicate forms")
+	}
+
+	makeBundle := func(modelVer, uniTSV, valTSV string) (map[string][]byte, []byte, []byte, []byte) {
+		uBytes := []byte(uniTSV)
+		vBytes := []byte(valTSV)
+		uSum := sha256.Sum256(uBytes)
+		vSum := sha256.Sum256(vBytes)
+		uCnt := strings.Count(strings.TrimSpace(uniTSV), "\n") + 1
+		vCnt := strings.Count(strings.TrimSpace(valTSV), "\n") + 1
+		mBytes, _ := json.Marshal(Manifest{
+			SchemaVersion:    1,
+			ModelVersion:     modelVer,
+			EngineMinVersion: "0.1.0",
+			Files: map[string]string{
+				"unigrams":    "unigrams.tsv",
+				"valid_words": "valid_words.tsv",
+			},
+			Counts: map[string]int{
+				"unigrams":    uCnt,
+				"valid_words": vCnt,
+			},
+			SHA256: map[string]string{
+				"unigrams.tsv":    hex.EncodeToString(uSum[:]),
+				"valid_words.tsv": hex.EncodeToString(vSum[:]),
+			},
+		})
+		return map[string][]byte{
+			"manifest.json":   mBytes,
+			"unigrams.tsv":    uBytes,
+			"valid_words.tsv": vBytes,
+		}, mBytes, uBytes, vBytes
+	}
+
+	filesA, _, _, _ := makeBundle("2026.11.1", "телефон\t5000\nпривет\t5000\n", "макита\n")
+	_, mB, uB, vB := makeBundle("2026.11.2", "монитор\t8000\nтелефон\t5000\nпривет\t5000\n", "макита\nвайб\n")
+
+	eng, err := LoadMemory(filesA)
+	if err != nil {
+		t.Fatalf("LoadMemory(A) failed: %v", err)
+	}
+	clone := eng.WithWhitelist("сяоми")
+
+	// Manifest() must return an isolated deep copy (mutations must not leak into Engine or clones)
+	mCopy := eng.Manifest()
+	mCopy.ModelVersion = "HACKED"
+	mCopy.Files["unigrams"] = "evil.tsv"
+	mCopy.SHA256["unigrams.tsv"] = "0"
+	if got := clone.Stats().ModelVersion; got != "2026.11.1" {
+		t.Fatalf("Manifest() mutation leaked to clone: got %q", got)
+	}
+	if got := eng.Manifest().Files["unigrams"]; got != "unigrams.tsv" {
+		t.Fatalf("Manifest().Files mutation leaked to engine: got %q", got)
+	}
+
+	// Stage manifest B and fail loading its table -> live snapshot MUST stay on version A!
+	if err := eng.LoadTable("manifest.json", mB); err != nil {
+		t.Fatalf("stage manifest B failed: %v", err)
+	}
+	if err := eng.LoadTable("unigrams.tsv", []byte("corrupt\t1\n")); err == nil {
+		t.Fatal("expected sha256 mismatch for bad table B")
+	}
+	if st := eng.Stats(); st.ModelVersion != "2026.11.1" || st.Unigrams != 2 {
+		t.Fatalf("failed staged load leaked manifest B: %+v", st)
+	}
+
+	// Now complete atomic swap A -> B under concurrent readers verifying consistent snapshots
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					st := clone.Stats()
+					if (st.ModelVersion == "2026.11.1" && st.Unigrams != 2) ||
+						(st.ModelVersion == "2026.11.2" && st.Unigrams != 3) {
+						t.Errorf("torn (model, manifest) snapshot observed: %+v", st)
+					}
+					got := clone.Fix("манитор телеыон")
+					if got != "манитор телефон" && got != "монитор телефон" {
+						t.Errorf("unexpected concurrent Fix result: %q", got)
+					}
+				}
+			}
+		}()
+	}
+
+	if err := eng.LoadTable("unigrams.tsv", uB); err != nil {
+		t.Fatalf("LoadTable(uB) failed: %v", err)
+	}
+	// Still waiting for valid_words B -> live snapshot must remain A!
+	if st := eng.Stats(); st.ModelVersion != "2026.11.1" {
+		t.Fatalf("premature manifest B publish before valid_words: %+v", st)
+	}
+	if err := eng.LoadTable("valid_words.tsv", vB); err != nil {
+		t.Fatalf("LoadTable(vB) failed: %v", err)
+	}
+	close(stop)
+	wg.Wait()
+
+	if st := clone.Stats(); st.ModelVersion != "2026.11.2" || st.Unigrams != 3 || st.ValidWords != 5 {
+		t.Fatalf("atomic swap A->B incomplete: %+v", st)
+	}
+	if got := clone.Fix("манитор телеыон"); got != "монитор телефон" {
+		t.Fatalf("post-swap Fix failed: got %q", got)
+	}
+}
+
+func TestCombiningMarksAndCoordinatesZeroHarm(t *testing.T) {
+	eng := NewWithUnigrams(map[string]uint32{
+		"привет": 50000, "привел": 40000, "телефон": 80000, "елка": 20000, "лак": 15000,
+	}, nil)
+
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"приве\u0301т", "приве\u0301т"},
+		{"Е\u0308лка", "Е\u0308лка"},
+		{"приве\u0301т, телеыон и Е\u0308лка!", "приве\u0301т, телефон и Е\u0308лка!"},
+		{"и\u0306огурт", "и\u0306огурт"},
+	}
+	for _, tc := range cases {
+		res := eng.Check(tc.in)
+		if res.Corrected != tc.want {
+			t.Errorf("Check(%q) = %q, want %q", tc.in, res.Corrected, tc.want)
+		}
+		// Verify byte coordinates for any emitted correction slice cleanly back to original word
+		for _, c := range res.Corrections {
+			if tc.in[c.ByteStart:c.ByteEnd] != c.Word {
+				t.Errorf("Check(%q) bad byte span [%d:%d]=%q != %q", tc.in, c.ByteStart, c.ByteEnd, tc.in[c.ByteStart:c.ByteEnd], c.Word)
+			}
+		}
+	}
+}
+
+func TestSymSpellSaturatedPrefixBucketRetention(t *testing.T) {
+	// Saturate exact 7-rune prefix "электро" beyond symSpellMaxPrefixBucket (128)
+	// and verify the highest-frequency target word is deterministically retained.
+	uni := make(map[string]uint32, 160)
+	for i := 0; i < 150; i++ {
+		// Distinct Cyrillic suffixes
+		a := rune('а' + (i / 26))
+		b := rune('а' + (i % 26))
+		uni[fmt.Sprintf("электро%c%c", a, b)] = uint32(10 + i)
+	}
+	uni["электросамокат"] = 5000
+	eng := NewWithUnigrams(uni, nil)
+	if got := eng.Fix("электросамакат"); got != "электросамокат" {
+		t.Fatalf("saturated prefix bucket dropped high-freq candidate: got %q", got)
+	}
 }
 
 func BenchmarkFixLayout(b *testing.B) {

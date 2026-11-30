@@ -9,7 +9,7 @@ test-go: vet
 	$(GO) test -count=1 -v -race ./...
 
 test-examples:
-	python3 -m unittest discover -s tests -p "test_examples.py" -v
+	python3 -m unittest discover -s tests -p "test_*.py" -v
 
 test: release-check check-manifest test-go test-examples
 

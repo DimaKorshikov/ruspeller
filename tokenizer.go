@@ -43,6 +43,12 @@ func isWordCoreRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }
 
+// isWordContinuationRune reports whether r continues an existing word token
+// (including Unicode combining marks such as stress '\u0301' or NFD diaeresis '\u0308').
+func isWordContinuationRune(r rune) bool {
+	return isWordCoreRune(r) || unicode.IsMark(r)
+}
+
 // isURLToken detects http(s)://, ftp://, www., and domain-like tokens (example.com/path).
 func isURLToken(s string) bool {
 	low := strings.ToLower(s)
@@ -195,7 +201,7 @@ func tokenize(text string) []token {
 			j += szj
 			for j < chunkEnd {
 				rk, szk := utf8.DecodeRuneInString(text[j:])
-				if isWordCoreRune(rk) {
+				if isWordContinuationRune(rk) {
 					j += szk
 					continue
 				}

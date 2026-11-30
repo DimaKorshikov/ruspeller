@@ -92,7 +92,7 @@ type layoutDecision struct {
 }
 
 // evaluateLayoutToken evaluates whether an ASCII token was typed in wrong QWERTY layout.
-func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool) layoutDecision {
+func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool, model *unigramModel) layoutDecision {
 	if opts.DisableLayout || opts.IgnoreLatin {
 		return layoutDecision{}
 	}
@@ -132,13 +132,13 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool)
 	hasTrailingPunct := trimmedLen > 0 && trimmedLen < len(s)
 	if hasTrailingPunct {
 		trimLow := strings.ToLower(trimStr)
-		fullDec := e.scoreSingleLayout(s)
-		trimDec := e.scoreSingleLayout(trimStr)
+		fullDec := e.scoreSingleLayout(s, model)
+		trimDec := e.scoreSingleLayout(trimStr, model)
 
 		// If full token maps to a known/core Russian word (e.g. "[kt," -> "хлеб", "k.,k." -> "люблю",
 		// "rhfcbde." -> "красивую") and trimmed does NOT, prefer full!
-		fullKnown := e.isKnownLayoutRussian(fullDec.converted)
-		trimKnown := e.isKnownLayoutRussian(trimDec.converted)
+		fullKnown := isKnownLayoutRussian(fullDec.converted, model)
+		trimKnown := isKnownLayoutRussian(trimDec.converted, model)
 		if fullDec.convert && fullKnown && (!trimKnown || fullDec.confidence > trimDec.confidence+0.08) {
 			fullDec.trimmedEnd = len(s)
 			return fullDec
@@ -172,7 +172,7 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool)
 		return layoutDecision{}
 	}
 
-	dec := e.scoreSingleLayout(s)
+	dec := e.scoreSingleLayout(s, model)
 	dec.trimmedEnd = len(s)
 	return dec
 }
@@ -180,7 +180,7 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool)
 // evaluateRUToENLayoutToken detects conservative Zero-Harm RU->EN keyboard layout mistakes
 // (e.g. "руддщ цщкдв" -> "hello world", "знерщт" -> "python", "шзрщту" -> "iphone").
 // It NEVER modifies known Russian words, whitelisted words, or phonotactically valid Russian OOV.
-func (e *Engine) evaluateRUToENLayoutToken(tok token, opts Options) layoutDecision {
+func (e *Engine) evaluateRUToENLayoutToken(tok token, opts Options, model *unigramModel) layoutDecision {
 	if opts.DisableLayout || opts.DisableRUToENLayout {
 		return layoutDecision{}
 	}
@@ -203,7 +203,7 @@ func (e *Engine) evaluateRUToENLayoutToken(tok token, opts Options) layoutDecisi
 			return layoutDecision{}
 		}
 	}
-	if e.isKnownLayoutRussian(norm) {
+	if isKnownLayoutRussian(norm, model) {
 		return layoutDecision{}
 	}
 
@@ -234,7 +234,7 @@ func (e *Engine) evaluateRUToENLayoutToken(tok token, opts Options) layoutDecisi
 	}
 }
 
-func (e *Engine) isKnownLayoutRussian(ru string) bool {
+func isKnownLayoutRussian(ru string, model *unigramModel) bool {
 	if ru == "" {
 		return false
 	}
@@ -242,13 +242,13 @@ func (e *Engine) isKnownLayoutRussian(ru string) bool {
 	if _, ok := commonRussianLayoutWords[norm]; ok {
 		return true
 	}
-	if e != nil && e.isValidWord(norm) {
+	if model != nil && model.isValid(norm) {
 		return true
 	}
 	return false
 }
 
-func (e *Engine) scoreSingleLayout(raw string) layoutDecision {
+func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecision {
 	if raw == "" {
 		return layoutDecision{}
 	}
@@ -295,7 +295,7 @@ func (e *Engine) scoreSingleLayout(raw string) layoutDecision {
 	}
 
 	// Check if converted Russian word is known (built-in core Russian list or loaded model dictionary)
-	ruKnown := e.isKnownLayoutRussian(ruNorm)
+	ruKnown := isKnownLayoutRussian(ruNorm, model)
 
 	// Check if raw ASCII looks like a plausible English word / Latin brand
 	enPlausible := looksLikeEnglishOrBrand(lowASCII)

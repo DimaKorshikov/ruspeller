@@ -19,14 +19,16 @@ const (
 	protectUppercase
 	protectShort
 	protectMixedScript
+	protectCombiningMark
 	protectWhitelist
 	protectValidWord
 )
 
-// isProtected evaluates Zero-Harm guardrails for a token before typo editing.
+// isProtected evaluates Zero-Harm guardrails for a token before typo editing
+// against a consistent immutable model snapshot.
 // Note: pure Latin tokens are handled separately by layout detection before
 // typo correction.
-func (e *Engine) isProtected(tok token, opts Options) protectReason {
+func (e *Engine) isProtected(tok token, opts Options, model *unigramModel) protectReason {
 	s := tok.Text
 	if s == "" {
 		return protectShort
@@ -43,6 +45,12 @@ func (e *Engine) isProtected(tok token, opts Options) protectReason {
 	}
 	if tok.Kind == tokTag {
 		return protectTag
+	}
+
+	// Preserve tokens containing Unicode combining marks (e.g. Russian stress '\u0301',
+	// NFD 'Е\u0308лка', 'и\u0306огурт') intact rather than corrupting diacritics/coordinates.
+	if hasCombiningMark(s) {
+		return protectCombiningMark
 	}
 
 	// Digits, SKUs, numbers+units ("256гб", "12в", "RTX-4070", "авп17х4534", "8/256")
@@ -80,7 +88,7 @@ func (e *Engine) isProtected(tok token, opts Options) protectReason {
 
 	// Known valid dictionary word: protected in both ProfileSafe and ProfileBalanced
 	// (unigram-only v0.1 never replaces an already-valid dictionary word without context).
-	if e != nil && e.isValidWord(norm) {
+	if model != nil && model.isValid(norm) {
 		return protectValidWord
 	}
 
@@ -90,6 +98,15 @@ func (e *Engine) isProtected(tok token, opts Options) protectReason {
 	}
 
 	return protectNone
+}
+
+func hasCombiningMark(s string) bool {
+	for _, r := range s {
+		if unicode.IsMark(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasDigit(s string) bool {

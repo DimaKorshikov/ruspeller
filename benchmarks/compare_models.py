@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import gzip
+import hashlib
 import json
 import math
 import multiprocessing
@@ -36,8 +37,18 @@ MODEL_DIR = ROOT / "model"
 RESULTS_JSON = ROOT / "benchmarks/results.json"
 RESULTS_MD = ROOT / "benchmarks/RESULTS.md"
 
+EVALUATOR_VERSION = "2.0"
+
 TOKEN_RE = re.compile(r"[а-яёa-z0-9]+(?:-[а-яёa-z0-9]+)*", re.IGNORECASE)
 CYR_WORD_RE = re.compile(r"[а-яёА-ЯЁ]{2,}")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def load_jsonl(path: Path) -> list[dict]:
@@ -74,15 +85,41 @@ def clopper_pearson_upper_95(k: int, n: int) -> float:
     return min(100.0, ((center + half) / denom) * 100.0)
 
 
+def _expand_opcodes(
+    ops: list[tuple[str, int, int, int, int]],
+    target_toks: list[str],
+) -> list[tuple[str, int, int, tuple[str, ...]]]:
+    """Expand equal-length multi-word replace blocks into independent 1-to-1 word edits
+    while keeping genuine 1->N splits, N->1 merges, pure insertions, and deletions intact.
+    """
+    expanded: list[tuple[str, int, int, tuple[str, ...]]] = []
+    for tag, i1, i2, j1, j2 in ops:
+        if tag == "equal":
+            continue
+        if tag == "replace" and (i2 - i1) == (j2 - j1) and (i2 - i1) > 1:
+            for d in range(i2 - i1):
+                expanded.append(("replace", i1 + d, i1 + d + 1, (target_toks[j1 + d],)))
+        else:
+            expanded.append((tag, i1, i2, tuple(target_toks[j1:j2])))
+    return expanded
+
+
 def score_predictions(sources: list[str], golds: list[str], preds: list[str]) -> dict:
-    """Unified word-level spelling scorer handling 1->1, 1->N, and N->1 spans.
+    """Unified word-level spelling scorer (evaluator v2.0) handling 1->1, 1->N, and N->1 spans.
 
     Separately tracks:
     - tp: gold error span repaired to exact gold sequence
     - wrong_fix_on_typo: gold error span modified by model, but != gold
     - fn: gold error span left untouched by model
-    - broken_clean: originally clean source word altered by model (Broken Rate denominator = clean_words)
+    - broken_clean: originally clean source word altered/deleted by model (strictly in [0, clean_words])
+    - extra_insertions: pure extra tokens inserted outside gold error spans (tracked separately from broken_clean,
+      still counted in Precision denominator so hallucinations cannot inflate Precision)
     """
+    if not (len(sources) == len(golds) == len(preds)):
+        raise ValueError(
+            f"Length mismatch in score_predictions: sources={len(sources)}, golds={len(golds)}, preds={len(preds)}"
+        )
+
     total_words = 0
     clean_words = 0
     gold_edits = 0
@@ -90,6 +127,7 @@ def score_predictions(sources: list[str], golds: list[str], preds: list[str]) ->
     wrong_fix_on_typo = 0
     fn = 0
     broken_clean = 0
+    extra_insertions = 0
 
     for src, gold, pred in zip(sources, golds, preds):
         s_toks = extract_words(src)
@@ -97,58 +135,62 @@ def score_predictions(sources: list[str], golds: list[str], preds: list[str]) ->
         p_toks = extract_words(pred)
         total_words += len(s_toks)
 
-        # Map each source span in gold alignment and pred alignment
-        g_ops = difflib.SequenceMatcher(None, s_toks, g_toks, autojunk=False).get_opcodes()
-        p_ops = difflib.SequenceMatcher(None, s_toks, p_toks, autojunk=False).get_opcodes()
+        g_ops = _expand_opcodes(
+            difflib.SequenceMatcher(None, s_toks, g_toks, autojunk=False).get_opcodes(),
+            g_toks,
+        )
+        p_ops = _expand_opcodes(
+            difflib.SequenceMatcher(None, s_toks, p_toks, autojunk=False).get_opcodes(),
+            p_toks,
+        )
 
-        # Build per-source-index replacement map for predictions
         pred_map: dict[tuple[int, int], tuple[str, ...]] = {}
         pred_touched_idx: set[int] = set()
-        for tag, i1, i2, j1, j2 in p_ops:
-            if tag == "equal":
-                continue
-            pred_map[(i1, i2)] = tuple(p_toks[j1:j2])
+        for _, i1, i2, repl in p_ops:
+            pred_map[(i1, i2)] = repl
             for idx in range(i1, i2):
                 pred_touched_idx.add(idx)
 
         gold_error_idx: set[int] = set()
-        for tag, i1, i2, j1, j2 in g_ops:
-            if tag == "equal":
-                continue
+        gold_insert_positions: set[int] = set()
+        for _, i1, i2, gold_repl in g_ops:
             gold_edits += 1
+            if i1 == i2:
+                gold_insert_positions.add(i1)
             for idx in range(i1, i2):
                 gold_error_idx.add(idx)
-            gold_repl = tuple(g_toks[j1:j2])
             if (i1, i2) in pred_map:
                 if pred_map[(i1, i2)] == gold_repl:
                     tp += 1
                 else:
                     wrong_fix_on_typo += 1
             else:
-                # Check if model partially altered any token inside this gold error span
                 if any(idx in pred_touched_idx for idx in range(i1, i2)):
                     wrong_fix_on_typo += 1
                 else:
                     fn += 1
 
-        # Clean words: source indices NOT in gold_error_idx
+        # Clean words: original source indices NOT part of any gold error span
         for idx in range(len(s_toks)):
             if idx not in gold_error_idx:
                 clean_words += 1
                 if idx in pred_touched_idx:
                     broken_clean += 1
-        # Pure insertions made by pred outside gold errors also count as broken_clean
-        for (i1, i2), repl in pred_map.items():
-            if i1 == i2 and (i1, i2) not in {(a, b) for t, a, b, _, _ in g_ops if t != "equal"}:
-                broken_clean += len(repl)
 
-    attempted = tp + wrong_fix_on_typo + broken_clean
+        # Pure insertions outside gold error insertion points are counted separately
+        for (i1, i2), repl in pred_map.items():
+            if i1 == i2 and i1 not in gold_insert_positions:
+                extra_insertions += len(repl)
+
+    attempted = tp + wrong_fix_on_typo + broken_clean + extra_insertions
     prec = (100.0 * tp / attempted) if attempted > 0 else 100.0
     rec = (100.0 * tp / gold_edits) if gold_edits > 0 else 0.0
     f1 = (2.0 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
     broken_rate = (100.0 * broken_clean / clean_words) if clean_words > 0 else 0.0
+    extra_ins_rate = (100.0 * extra_insertions / total_words) if total_words > 0 else 0.0
 
     return {
+        "evaluator_version": EVALUATOR_VERSION,
         "total_words": total_words,
         "clean_words": clean_words,
         "gold_edits": gold_edits,
@@ -156,10 +198,12 @@ def score_predictions(sources: list[str], golds: list[str], preds: list[str]) ->
         "wrong_fix_on_typo": wrong_fix_on_typo,
         "fn": fn,
         "broken_clean": broken_clean,
+        "extra_insertions": extra_insertions,
         "precision": round(prec, 2),
         "recall": round(rec, 2),
         "f1": round(f1, 2),
         "broken_rate_pct": round(broken_rate, 3),
+        "extra_insertion_rate_pct": round(extra_ins_rate, 3),
     }
 
 
@@ -337,6 +381,7 @@ def run_python_worker(key: str, inputs_path: Path, out_path: Path) -> int:
             "model": "Hunspell (spylls + LibreOffice ru_RU, top-1)",
             "status": "ok",
             "disk_mb": round(disk_mb, 2),
+            "speed_sample_sentences": len(sample),
         }
 
     elif key == "pyspellchecker":
@@ -365,7 +410,7 @@ def run_python_worker(key: str, inputs_path: Path, out_path: Path) -> int:
 
         table = parallel_word_table("pyspellchecker", texts)
         preds = apply_word_fixer(texts, lambda w: table.get(w, w))
-        meta = {"model": "pyspellchecker 0.9.1 (ru)", "status": "ok", "disk_mb": 0.0}
+        meta = {"model": "pyspellchecker 0.9.1 (ru)", "status": "ok", "disk_mb": 0.0, "speed_sample_sentences": len(sample)}
 
     elif key == "autocorrect":
         from autocorrect import Speller
@@ -374,17 +419,25 @@ def run_python_worker(key: str, inputs_path: Path, out_path: Path) -> int:
         load_ms = (time.perf_counter() - t0) * 1000.0
         load_rss = read_proc_mb("VmRSS")
 
+        # Measure speed and quality using the exact same word-level call path
         sample = texts[:250]
         sample_words = sum(len(t.split()) for t in sample)
         t1 = time.perf_counter()
-        _ = [sp(t) for t in sample]
+        cache_ac: dict[str, str] = {}
+        def fix_ac_sample(w: str) -> str:
+            if len(w) < 3:
+                return w
+            if w not in cache_ac:
+                cache_ac[w] = sp.autocorrect_word(w)
+            return cache_ac[w]
+        _ = apply_word_fixer(sample, fix_ac_sample)
         elapsed_ms = (time.perf_counter() - t1) * 1000.0
         peak_rss = read_proc_mb("VmHWM")
         wps = (sample_words / (elapsed_ms / 1000.0)) if elapsed_ms > 0 else 0.0
 
         table = parallel_word_table("autocorrect", texts)
         preds = apply_word_fixer(texts, lambda w: table.get(w, w))
-        meta = {"model": "autocorrect 2.6.1 (ru)", "status": "ok", "disk_mb": 0.0}
+        meta = {"model": "autocorrect 2.6.1 (ru)", "status": "ok", "disk_mb": 0.0, "speed_sample_sentences": len(sample)}
 
     else:
         raise ValueError(f"Unknown worker key: {key}")
@@ -450,8 +503,18 @@ def run_py_subprocess(key: str, texts: list[str], timeout_s: int = 180) -> dict:
         return json.loads(out_p.read_text(encoding="utf-8"))
 
 
+RU_TO_QWERTY = str.maketrans(
+    "йцукенгшщзхъфывапролджэячсмитьбюёЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮЁ",
+    "qwertyuiop[]asdfghjkl;'zxcvbnm,.`QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>~",
+)
+QWERTY_TO_RU = str.maketrans(
+    "qwertyuiop[]asdfghjkl;'zxcvbnm,.`QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>~",
+    "йцукенгшщзхъфывапролджэячсмитьбюёЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮЁ",
+)
+
+
 def build_layout_and_clean_suite(multidomain_rows: list[dict]) -> dict:
-    """Build >= 1,500 independent clean texts + separate EN->RU and RU->EN layout tests."""
+    """Build >= 2,000 independent clean texts + golden regression + held-out EN->RU / RU->EN layout tests."""
     # 1) >= 2,000 independent clean Russian sentences (gold targets from MultidomainGold)
     clean_sentences: list[str] = []
     seen: set[str] = set()
@@ -491,6 +554,7 @@ def build_layout_and_clean_suite(multidomain_rows: list[dict]) -> dict:
     # 3) EN->RU and RU->EN regression cases from tests/golden/golden_layout.tsv
     en_ru_pairs: list[tuple[str, str]] = []
     ru_en_pairs: list[tuple[str, str]] = []
+    golden_texts: set[str] = set()
     for line in (ROOT / "tests/golden/golden_layout.tsv").read_text(encoding="utf-8").splitlines():
         s = line.strip()
         if not s or s.startswith("# ") or s == "#":
@@ -499,15 +563,49 @@ def build_layout_and_clean_suite(multidomain_rows: list[dict]) -> dict:
         if len(parts) < 3:
             continue
         inp, exp, cat = parts[0], parts[1], parts[2]
+        golden_texts.add(exp.lower())
         if cat.startswith("layout_en_ru"):
             en_ru_pairs.append((inp, exp))
         elif cat.startswith("layout_ru_en"):
             ru_en_pairs.append((inp, exp))
 
+    # 4) Independent held-out EN->RU layout phrases (from MultidomainGold tail after index 2500,
+    #    strictly disjoint from clean_sentences and golden_layout.tsv)
+    heldout_en_ru: list[tuple[str, str]] = []
+    for r in multidomain_rows[2500:]:
+        g = r["correction"].strip()
+        if not g or g in seen or g.lower() in golden_texts:
+            continue
+        words = re.findall(r"[а-яА-Я]+", g)
+        if len(words) < 3 or len(words) > 6:
+            continue
+        phrase = " ".join(w.lower() for w in words)
+        if any(len(w) < 3 for w in words) or phrase in golden_texts:
+            continue
+        heldout_en_ru.append((phrase.translate(RU_TO_QWERTY), phrase))
+        if len(heldout_en_ru) >= 60:
+            break
+
+    # 5) Independent held-out RU->EN layout phrases (disjoint from golden_layout.tsv)
+    heldout_en_phrases = [
+        "server status", "docker build", "github actions", "python script",
+        "google search", "windows update", "linux kernel", "apple iphone",
+        "android studio", "chrome browser", "nginx config", "redis cache",
+        "postgres table", "online store", "mobile phone", "cloud service",
+        "email address", "office system", "search engine", "backup folder",
+    ]
+    heldout_ru_en = [
+        (p.translate(QWERTY_TO_RU), p)
+        for p in heldout_en_phrases
+        if p.lower() not in golden_texts
+    ]
+
     return {
         "clean_texts": all_clean_layout,
         "en_ru_pairs": en_ru_pairs,
         "ru_en_pairs": ru_en_pairs,
+        "heldout_en_ru_pairs": heldout_en_ru,
+        "heldout_ru_en_pairs": heldout_ru_en,
     }
 
 
@@ -519,15 +617,16 @@ def render_results_md(report: dict) -> str:
     env = report["environment"]
     ov = report["dataset_overlap"]
     layout = report["layout_benchmark"]
+    fix_clean = report.get("fix_clean_benchmark", {})
     lines = [
         f"# Результаты бенчмарка `ruspell {env['ruspell_version']}`",
         "",
-        f"> **Дата замера:** {report['date']} · **Среда:** `{env['cpu']}`, `{env['os']}`, Go `{env['go_version']}`, Python `{env['python_version']}` (`GOMAXPROCS=1` для однопоточного Go)",
-        f"> **Модель `ruspell`:** `model_version={env['model_version']}`, `unigrams={fmt_int(env['unigrams'])}`, `valid_words={fmt_int(env['valid_words'])}`, `disk={env['disk_mb']:.2f} МБ`, `HeapAlloc={env['heap_alloc_mb']:.1f} МБ` (`{fmt_int(env['heap_objects'])}` объектов), `RSS после загрузки={env['load_rss_mb']:.1f} МБ`, `пик RSS={env['peak_rss_mb']:.1f} МБ`, `старт={env['load_ms']:.0f} мс`",
+        f"> **Дата замера:** {report['date']} · **Оценщик:** `v{report.get('evaluator_version', EVALUATOR_VERSION)}` · **Среда:** `{env['cpu']}`, `{env['os']}`, Go `{env['go_version']}`, Python `{env['python_version']}` (`GOMAXPROCS=1` для однопоточного Go)",
+        f"> **Модель `ruspell`:** `model_version={env['model_version']}`, `unigrams={fmt_int(env['unigrams'])}`, `всего известных форм={fmt_int(env['valid_words'])}` (включая `unigrams`), `disk={env['disk_mb']:.2f} МиБ`, `HeapAlloc={env['heap_alloc_mb']:.1f} МиБ` (`{fmt_int(env['heap_objects'])}` объектов), `RSS после загрузки={env['load_rss_mb']:.1f} МиБ`, `пик RSS={env['peak_rss_mb']:.1f} МиБ`, `старт={env['load_ms']:.0f} мс`",
         "",
-        "## 1. Сводная таблица (единый пословный оценщик, изолированные подпроцессы)",
+        "## 1. Сводная таблица (единый пословный оценщик v2.0, изолированные подпроцессы)",
         "",
-        f"Методика: пословная оценка `Precision / Recall / F1` (регистр и `ё→е` свёрнуты, пунктуация не штрафуется), с отдельным учётом **`Broken Rate`** (доля испорченных изначально правильных слов) и `wrong_fix` (неверная замена на опечатке). Проверено пересечение наборов: **`{ov['ruspellgold_in_multidomain']}/{ov['ruspellgold_total']}` (`{ov['overlap_pct']:.1f}%`)** пар `RuSpellGold` входят в `MultidomainGold`, поэтому `RuSpellGold` показан отдельно как исторический 5-доменный срез и **не усредняется** с `MultidomainGold`.",
+        f"Методика: пословная оценка `Precision / Recall / F1` (регистр и `ё→е` свёрнуты, пунктуация не штрафуется, соседние 1-к-1 замены оцениваются независимо), с раздельным учётом **`Broken Rate`** (доля испорченных изначально чистых исходных слов, строго в `0..100%`), **`extra_insertions`** (лишние вставки вне ошибок) и `wrong_fix` (неверная замена на опечатке). Проверено пересечение наборов: **`{ov['ruspellgold_in_multidomain']}/{ov['ruspellgold_total']}` (`{ov['overlap_pct']:.1f}%`)** пар `RuSpellGold` входят в `MultidomainGold` (не усредняются); в `RUSpellRU` найдено **`{ov.get('ruspellru_train_test_overlap', 0)}`** совпадение с `train` и `{ov.get('ruspellru_unique_pairs', 2008)}` уникальных пар из `{ov.get('ruspellru_total', 2008)}` (очищенный срез приведён отдельно ниже).",
         "",
         "| Движок | `RUSpellRU` P / R / **F1** | `RUSpellRU` Broken | `MultidomainGold` P / R / **F1** | `Multidomain` Broken | `RuSpellGold` *(подмножество)* F1 | Старт | Пик RSS | Скорость (`слов/с`) |",
         "|---|---|---:|---|---:|---:|---:|---:|---:|",
@@ -547,6 +646,8 @@ def render_results_md(report: dict) -> str:
         r2_b = f"{r2['broken_rate_pct']:.2f}%" if r2 else "—"
         r3_f1 = f"**{r3['f1']:.1f}**" if r3 else "—"
         sp_s = "—" if m.get("key") == "noop" else fmt_int(m["words_per_sec"])
+        if m.get("speed_sample_sentences"):
+            sp_s += f" *(на {m['speed_sample_sentences']} стр.)*"
         lines.append(
             f"| {m['model']} | {r1_s} | {r1['broken_rate_pct']:.2f}% | {r2_s} | {r2_b} | {r3_f1} | "
             f"{m['load_ms']:.0f} мс | {m['peak_rss_mb']:.1f} МБ | {sp_s} |"
@@ -556,35 +657,57 @@ def render_results_md(report: dict) -> str:
         "",
         "## 2. Сырые числители и знаменатели (`RUSpellRU test` 2 008 пар / `MultidomainGold test` 4 107 пар)",
         "",
-        "| Движок | Набор | Всего слов | Чистых слов | Ошибок gold | TP (верно) | Wrong fix (на ошибке) | FN (пропуск) | Broken (порча чистых) |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        "| Движок | Набор | Всего слов | Чистых слов | Ошибок gold | TP (верно) | Wrong fix | FN (пропуск) | Broken (чистые) | Extra ins. |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for m in report["models"]:
         if m.get("status") != "ok":
             continue
-        for ds_name, ds in [("RUSpellRU", m["ruspellru"]), ("MultidomainGold", m.get("multidomain"))]:
+        for ds_name, ds in [
+            ("RUSpellRU", m["ruspellru"]),
+            ("RUSpellRU (без train-пересечений/дублей)", m.get("ruspellru_dedup")),
+            ("MultidomainGold", m.get("multidomain")),
+        ]:
             if not ds:
                 continue
             lines.append(
                 f"| {m['model']} | {ds_name} | {fmt_int(ds['total_words'])} | {fmt_int(ds['clean_words'])} | {fmt_int(ds['gold_edits'])} | "
-                f"{fmt_int(ds['tp'])} | {fmt_int(ds['wrong_fix_on_typo'])} | {fmt_int(ds['fn'])} | {fmt_int(ds['broken_clean'])} |"
+                f"{fmt_int(ds['tp'])} | {fmt_int(ds['wrong_fix_on_typo'])} | {fmt_int(ds['fn'])} | {fmt_int(ds['broken_clean'])} | {fmt_int(ds.get('extra_insertions', 0))} |"
             )
 
     lines += [
         "",
-        "## 3. Независимый контроль раскладки (`EN→RU` и `RU→EN`) и статистический Zero-Harm",
+        "## 3. Раздельный контроль раскладки (`FixLayout`) и чистых строк для полного `Fix`",
         "",
-        f"- **`EN→RU` (золотой набор):** `{layout['en_ru_ok']}/{layout['en_ru_total']}` (`{layout['en_ru_pct']:.1f}%`).",
-        f"- **`RU→EN` (консервативный золотой набор):** `{layout['ru_en_ok']}/{layout['ru_en_total']}` (`{layout['ru_en_pct']:.1f}%`).",
-        f"- **Статистический Zero-Harm (`FixLayout` на `{fmt_int(layout['clean_sentences'])}` независимых чистых строках = `{fmt_int(layout['clean_words'])}` слов):** испорчено **`{layout['clean_broken_sentences']}` строк (`{layout['clean_broken_pct']:.3f}%`)**, односторонняя 95%-я верхняя граница Clopper-Pearson = **`{layout['clean_upper_95_pct']:.3f}%`**.",
-        f"- **Скорость `FixLayout` на реальных текстах (1 поток Go):** **`{fmt_int(layout['words_per_sec'])} слов/с`**.",
+        f"- **`FixLayout` EN→RU (регрессионный `golden_layout.tsv`):** `{layout['en_ru_ok']}/{layout['en_ru_total']}` (`{layout['en_ru_pct']:.1f}%`).",
+        f"- **`FixLayout` RU→EN (регрессионный `golden_layout.tsv`):** `{layout['ru_en_ok']}/{layout['ru_en_total']}` (`{layout['ru_en_pct']:.1f}%`).",
+        f"- **`FixLayout` EN→RU (независимый отложенный срез, 60 фраз из хвоста MultidomainGold):** `{layout['heldout_en_ru_ok']}/{layout['heldout_en_ru_total']}` (`{layout['heldout_en_ru_pct']:.1f}%`).",
+        f"- **`FixLayout` RU→EN (независимый отложенный срез, 20 фраз):** `{layout['heldout_ru_en_ok']}/{layout['heldout_ru_en_total']}` (`{layout['heldout_ru_en_pct']:.1f}%`).",
+        f"- **Статистический Zero-Harm только `FixLayout` (`{fmt_int(layout['clean_sentences'])}` чистых строк = `{fmt_int(layout['clean_words'])}` пробельных слов):** изменено **`{layout['clean_broken_sentences']}` строк (`{layout['clean_broken_pct']:.3f}%`)**, 95%-я верхняя граница Clopper-Pearson = **`{layout['clean_upper_95_pct']:.3f}%`**, скорость **`{fmt_int(layout['words_per_sec'])} слов/с`**.",
+    ]
+    for prof_key, prof_label in [("safe", "Safe"), ("balanced", "Balanced")]:
+        fc = fix_clean.get(prof_key)
+        if fc:
+            lines.append(
+                f"- **Полный `Fix` (`{prof_label}`) на тех же `{fmt_int(fc['sentences'])}` чистых строках (`{fmt_int(fc['clean_words'])}` токенов оценщика):** "
+                f"изменено строк **`{fc['changed_sentences']}` (`{fc['changed_sentences_pct']:.2f}%`)**, "
+                f"пословная доля изменённых чистых слов **`{fc['broken_clean']}/{fmt_int(fc['clean_words'])}` (`{fc['broken_rate_pct']:.3f}%`)**."
+            )
+
+    lines += [
         "",
-        "## 4. Внешние опубликованные ориентиры (разные протоколы оценки — не смешивать напрямую)",
+        "## 4. Отпечатки входных датасетов (SHA-256) и внешние ориентиры",
+        "",
+    ]
+    for fname, digest in sorted(report.get("dataset_sha256", {}).items()):
+        lines.append(f"- `{fname}`: `{digest}`")
+
+    lines += [
         "",
         "| Ориентир | Протокол оценки | `RUSpellRU` P / R / F1 | `MultidomainGold` P / R / F1 | Примечание |",
         "|---|---|---|---|---|",
         "| **Yandex.Speller** *(облачный API)* | `ruspelleval` (без пунктуации) | 83.0 / 59.8 / **69.5** | 52.9 / 51.4 / **52.2** | Облако, лимиты 10k req / 10M chars, СБ ОРФО™ |",
-        "| **JamSpell** *(опубликовано в SAGE)* | `ruspelleval` | 42.1 / 32.8 / **36.9** | 25.7 / 30.6 / **28.0** | Локально сборка на Python 3.12 упала на `SWIG AssertionError` |",
+        "| **JamSpell** *(опубликовано в SAGE)* | `ruspelleval` | 42.1 / 32.8 / **36.9** | 25.7 / 30.6 / **28.0** | Исторический статус среды: сборка на Python 3.12 упала на `SWIG AssertionError` |",
         "| **SAGE `fredt5-distilled-95m (ft.)`** | EACL 2024 `ERRANT Spell` | 83.5 / 74.8 / **78.9** | 77.2 / 69.9 / **73.4** | PyTorch-трансформер (сотни МБ, GPU) |",
         "| **GPT-4** *(опубликовано в SAGE EACL 2024)* | EACL 2024 `ERRANT Spell` | 54.9 / 76.7 / **64.0** | 25.4 / 68.0 / **37.0** | Низкий Precision на многодоменных текстах |",
         "",
@@ -616,28 +739,62 @@ def main() -> int:
     m_ver = re.search(r'Version\s*=\s*"([^"]+)"', v_go)
     ruspell_ver = m_ver.group(1) if m_ver else "unknown"
 
-    # 2. Load datasets & verify RuSpellGold subset overlap
+    # 2. Load datasets, record SHA-256 hashes, & verify overlaps (RuSpellGold⊂Multidomain, RUSpellRU train∩test)
     ruspellru = load_jsonl(DATA_DIR / "ruspellru_test.json")
     multidomain = load_jsonl(DATA_DIR / "multidomain_test.json")
     ruspellgold = load_jsonl(DATA_DIR / "ruspellgold_test.json")
+    train_path = DATA_DIR / "ruspellru_train.json"
+    has_train = train_path.exists()
+    train_pairs = (
+        {(r["source"], r["correction"]) for r in load_jsonl(train_path)}
+        if has_train
+        else set()
+    )
+
+    dataset_hashes: dict[str, str] = {}
+    for df in ("ruspellru_test.json", "multidomain_test.json", "ruspellgold_test.json", "ruspellru_train.json"):
+        dp = DATA_DIR / df
+        if dp.exists():
+            dataset_hashes[df] = sha256_file(dp)
 
     md_pairs = {(r["source"], r["correction"]) for r in multidomain}
     rg_in_md = sum(1 for r in ruspellgold if (r["source"], r["correction"]) in md_pairs)
+
+    ru_dedup_indices: list[int] = []
+    ru_seen_pairs: set[tuple[str, str]] = set()
+    ru_train_overlap = 0
+    for idx, r in enumerate(ruspellru):
+        pair = (r["source"], r["correction"])
+        if pair in train_pairs:
+            ru_train_overlap += 1
+            continue
+        if pair in ru_seen_pairs:
+            continue
+        ru_seen_pairs.add(pair)
+        ru_dedup_indices.append(idx)
+
     overlap_info = {
         "ruspellgold_total": len(ruspellgold),
         "multidomain_total": len(multidomain),
         "ruspellgold_in_multidomain": rg_in_md,
         "overlap_pct": round(100.0 * rg_in_md / len(ruspellgold), 2),
+        "ruspellru_total": len(ruspellru),
+        "ruspellru_unique_pairs": len({(r["source"], r["correction"]) for r in ruspellru}),
+        "ruspellru_train_test_overlap": ru_train_overlap,
+        "ruspellru_clean_dedup_count": len(ru_dedup_indices),
     }
-    print(f"[bench] Overlap check: RuSpellGold in MultidomainGold = {rg_in_md}/{len(ruspellgold)} ({overlap_info['overlap_pct']}%)")
+    print(
+        f"[bench] Overlap check: RuSpellGold⊂Multidomain = {rg_in_md}/{len(ruspellgold)} ({overlap_info['overlap_pct']}%), "
+        f"RUSpellRU train∩test = {ru_train_overlap}, dedup clean = {len(ru_dedup_indices)}/{len(ruspellru)}"
+    )
 
     # Combine RUSpellRU + MultidomainGold in one pass per isolated subprocess so load_ms/RSS are measured once.
-    # RuSpellGold (1,711) is a 100% subset of MultidomainGold -> score it from the exact same MultidomainGold
-    # predictions without re-running duplicate sentences!
     n1 = len(ruspellru)
     n2 = len(multidomain)
     ru_src = [r["source"] for r in ruspellru]
     ru_gold = [r["correction"] for r in ruspellru]
+    ru_dedup_src = [ru_src[i] for i in ru_dedup_indices]
+    ru_dedup_gold = [ru_gold[i] for i in ru_dedup_indices]
     md_src = [r["source"] for r in multidomain]
     md_gold = [r["correction"] for r in multidomain]
     rg_src = [r["source"] for r in ruspellgold]
@@ -660,9 +817,15 @@ def main() -> int:
         print(f"[bench] Running {label}...")
         res = run_ruspell_subprocess(eval_bin, prof, "fix", all_sources)
         preds = res["predictions"]
+        ru_preds = preds[:n1]
         md_preds = preds[n1 : n1 + n2]
         rg_preds = [md_preds[idx] for idx in rg_to_md_idx]
-        s1 = score_predictions(ru_src, ru_gold, preds[:n1])
+        s1 = score_predictions(ru_src, ru_gold, ru_preds)
+        s1_dedup = (
+            score_predictions(ru_dedup_src, ru_dedup_gold, [ru_preds[i] for i in ru_dedup_indices])
+            if has_train
+            else None
+        )
         s2 = score_predictions(md_src, md_gold, md_preds)
         s3 = score_predictions(rg_src, rg_gold, rg_preds)
         entry = {
@@ -677,10 +840,12 @@ def main() -> int:
             "peak_rss_mb": round(res["peak_rss_mb"], 2),
             "words_per_sec": round(res["words_per_sec"], 1),
             "ruspellru": s1,
+            "ruspellru_dedup": s1_dedup,
             "multidomain": s2,
             "ruspellgold_subset": s3,
-            # Top-level fields verified by release_check.py
+            # Top-level summary fields verified against raw counters by release_check.py
             "ruspellru_f1": s1["f1"],
+            "ruspellru_precision": s1["precision"],
             "multidomain_f1": s2["f1"],
             "broken_rate_pct": max(s1["broken_rate_pct"], s2["broken_rate_pct"]),
         }
@@ -697,16 +862,17 @@ def main() -> int:
     cached_rivals: dict[str, dict] = {}
     if args.reuse_rivals and RESULTS_JSON.exists():
         prev = json.loads(RESULTS_JSON.read_text(encoding="utf-8"))
-        for m in prev.get("models", []):
-            if m.get("status") == "ok" and m.get("key") not in ("ruspell_safe", "ruspell_balanced", "symspell_same_dict"):
-                cached_rivals[m["key"]] = m
+        if prev.get("evaluator_version") == EVALUATOR_VERSION and prev.get("dataset_sha256") == dataset_hashes:
+            for m in prev.get("models", []):
+                if m.get("status") == "ok" and m.get("key") not in ("ruspell_safe", "ruspell_balanced", "symspell_same_dict"):
+                    cached_rivals[m["key"]] = m
 
     py_rivals = [
         ("noop", all_sources, 60),
         ("symspell_same_dict", all_sources, 120),
         ("symspell_ru50k", all_sources, 120),
         ("hunspell_ru", all_sources, 240),
-        ("pyspellchecker", ru_src, 180),  # slow pure-Python Norvig -> run on RUSpellRU (2,008)
+        ("pyspellchecker", ru_src, 360),  # slow pure-Python Norvig -> run on RUSpellRU (2,008)
         ("autocorrect", all_sources, 240),
     ]
     for key, src_batch, tout in py_rivals:
@@ -740,6 +906,8 @@ def main() -> int:
             "multidomain_f1": s2["f1"] if s2 else None,
             "broken_rate_pct": s1["broken_rate_pct"],
         }
+        if res.get("speed_sample_sentences"):
+            entry["speed_sample_sentences"] = res["speed_sample_sentences"]
         models_out.append(entry)
         s2_str = f"Multi P={s2['precision']} R={s2['recall']} F1={s2['f1']} Broken={s2['broken_rate_pct']}%" if s2 else "Multi=skipped(slow)"
         print(
@@ -747,18 +915,23 @@ def main() -> int:
             f"{s2_str} | speed={res['words_per_sec']:,.0f} w/s RSS={res['peak_rss_mb']:.1f} MB"
         )
 
-    # Record honest JamSpell status on Python 3.12
+    # Record honest JamSpell status for this Python 3.12 / SWIG environment
     models_out.append({
         "key": "jamspell",
         "model": "JamSpell (C++/SWIG)",
         "status": "install_failed",
-        "note": "SWIG AssertionError on Python 3.12 (published SAGE ref: RUSpellRU F1 36.9, MultidomainGold F1 28.0)",
+        "historical_env": f"Python {platform.python_version()} / SWIG",
+        "note": "Historical env status: SWIG AssertionError on Python 3.12 (published SAGE ref: RUSpellRU F1 36.9, MultidomainGold F1 28.0)",
     })
 
     # 5. Statistical Layout & Clean-Text Zero-Harm Suite (>= 2,000 clean sentences)
     layout_suite = build_layout_and_clean_suite(multidomain)
-    print(f"[bench] Running Layout Zero-Harm suite ({len(layout_suite['clean_texts'])} clean texts)...")
+    print(f"[bench] Running FixLayout Zero-Harm suite ({len(layout_suite['clean_texts'])} clean texts)...")
     clean_res = run_ruspell_subprocess(eval_bin, "safe", "layout", layout_suite["clean_texts"])
+    if len(clean_res["predictions"]) != len(layout_suite["clean_texts"]):
+        raise RuntimeError(
+            f"FixLayout clean predictions length mismatch: {len(clean_res['predictions'])} != {len(layout_suite['clean_texts'])}"
+        )
     clean_broken_sent = 0
     clean_broken_examples: list[dict] = []
     for orig, pred in zip(layout_suite["clean_texts"], clean_res["predictions"]):
@@ -770,18 +943,32 @@ def main() -> int:
     clean_pct = 100.0 * clean_broken_sent / n_clean
     upper95 = clopper_pearson_upper_95(clean_broken_sent, n_clean)
 
-    en_ru_res = run_ruspell_subprocess(eval_bin, "safe", "layout", [p[0] for p in layout_suite["en_ru_pairs"]])
-    en_ru_ok = sum(1 for (_, exp), pred in zip(layout_suite["en_ru_pairs"], en_ru_res["predictions"]) if exp == pred)
-    ru_en_res = run_ruspell_subprocess(eval_bin, "safe", "layout", [p[0] for p in layout_suite["ru_en_pairs"]])
-    ru_en_ok = sum(1 for (_, exp), pred in zip(layout_suite["ru_en_pairs"], ru_en_res["predictions"]) if exp == pred)
+    def _count_exact_layout(pairs: list[tuple[str, str]], label: str) -> int:
+        res_l = run_ruspell_subprocess(eval_bin, "safe", "layout", [p[0] for p in pairs])
+        preds_l = res_l["predictions"]
+        if len(preds_l) != len(pairs):
+            raise RuntimeError(f"FixLayout {label} length mismatch: {len(preds_l)} != {len(pairs)}")
+        return sum(1 for (_, exp), pred in zip(pairs, preds_l) if exp == pred)
+
+    en_ru_ok = _count_exact_layout(layout_suite["en_ru_pairs"], "golden_en_ru")
+    ru_en_ok = _count_exact_layout(layout_suite["ru_en_pairs"], "golden_ru_en")
+    ho_en_ru_ok = _count_exact_layout(layout_suite["heldout_en_ru_pairs"], "heldout_en_ru")
+    ho_ru_en_ok = _count_exact_layout(layout_suite["heldout_ru_en_pairs"], "heldout_ru_en")
 
     layout_bench = {
+        "method": "FixLayout",
         "en_ru_ok": en_ru_ok,
         "en_ru_total": len(layout_suite["en_ru_pairs"]),
         "en_ru_pct": round(100.0 * en_ru_ok / len(layout_suite["en_ru_pairs"]), 2),
         "ru_en_ok": ru_en_ok,
         "ru_en_total": len(layout_suite["ru_en_pairs"]),
         "ru_en_pct": round(100.0 * ru_en_ok / len(layout_suite["ru_en_pairs"]), 2),
+        "heldout_en_ru_ok": ho_en_ru_ok,
+        "heldout_en_ru_total": len(layout_suite["heldout_en_ru_pairs"]),
+        "heldout_en_ru_pct": round(100.0 * ho_en_ru_ok / len(layout_suite["heldout_en_ru_pairs"]), 2),
+        "heldout_ru_en_ok": ho_ru_en_ok,
+        "heldout_ru_en_total": len(layout_suite["heldout_ru_en_pairs"]),
+        "heldout_ru_en_pct": round(100.0 * ho_ru_en_ok / len(layout_suite["heldout_ru_en_pairs"]), 2),
         "clean_sentences": n_clean,
         "clean_words": clean_res["words"],
         "clean_broken_sentences": clean_broken_sent,
@@ -791,15 +978,43 @@ def main() -> int:
         "broken_examples": clean_broken_examples,
     }
     print(
-        f"  -> Layout EN->RU={en_ru_ok}/{len(layout_suite['en_ru_pairs'])}, RU->EN={ru_en_ok}/{len(layout_suite['ru_en_pairs'])}, "
+        f"  -> FixLayout Golden EN->RU={en_ru_ok}/{len(layout_suite['en_ru_pairs'])}, RU->EN={ru_en_ok}/{len(layout_suite['ru_en_pairs'])} | "
+        f"Held-out EN->RU={ho_en_ru_ok}/{len(layout_suite['heldout_en_ru_pairs'])}, RU->EN={ho_ru_en_ok}/{len(layout_suite['heldout_ru_en_pairs'])} | "
         f"Clean Broken={clean_broken_sent}/{n_clean} ({clean_pct:.3f}%, 95% upper={upper95:.3f}%), "
         f"speed={clean_res['words_per_sec']:,.0f} w/s"
     )
 
-    # Attach clean_broken_rate_pct to ruspell_safe & ruspell_balanced
+    # 6. Separate Clean-Text Zero-Harm Suite for FULL Fix (Safe & Balanced) — never conflate with FixLayout!
+    fix_clean_bench: dict[str, dict] = {}
+    for prof in ("safe", "balanced"):
+        fres = run_ruspell_subprocess(eval_bin, prof, "fix", layout_suite["clean_texts"])
+        fpreds = fres["predictions"]
+        changed_s = sum(1 for a, b in zip(layout_suite["clean_texts"], fpreds) if a != b)
+        fscore = score_predictions(layout_suite["clean_texts"], layout_suite["clean_texts"], fpreds)
+        fix_clean_bench[prof] = {
+            "method": f"Fix ({prof})",
+            "sentences": n_clean,
+            "changed_sentences": changed_s,
+            "changed_sentences_pct": round(100.0 * changed_s / n_clean, 2),
+            "clean_words": fscore["clean_words"],
+            "broken_clean": fscore["broken_clean"],
+            "extra_insertions": fscore["extra_insertions"],
+            "broken_rate_pct": fscore["broken_rate_pct"],
+        }
+        print(
+            f"  -> Full Fix ({prof}) on {n_clean} clean texts: "
+            f"changed_sentences={changed_s} ({fix_clean_bench[prof]['changed_sentences_pct']}%), "
+            f"word_broken={fscore['broken_clean']}/{fscore['clean_words']} ({fscore['broken_rate_pct']}%)"
+        )
+
+    # Attach method-specific clean metrics cleanly per profile
     for m in models_out:
-        if m["key"] in ("ruspell_safe", "ruspell_balanced"):
-            m["clean_broken_rate_pct"] = layout_bench["clean_broken_pct"]
+        if m["key"] == "ruspell_safe":
+            m["fix_clean_word_broken_rate_pct"] = fix_clean_bench["safe"]["broken_rate_pct"]
+            m["fix_clean_changed_sentences_pct"] = fix_clean_bench["safe"]["changed_sentences_pct"]
+        elif m["key"] == "ruspell_balanced":
+            m["fix_clean_word_broken_rate_pct"] = fix_clean_bench["balanced"]["broken_rate_pct"]
+            m["fix_clean_changed_sentences_pct"] = fix_clean_bench["balanced"]["changed_sentences_pct"]
 
     cpu_model = platform.processor() or "x86_64"
     try:
@@ -812,6 +1027,8 @@ def main() -> int:
 
     report = {
         "date": time.strftime("%Y-%m-%d"),
+        "evaluator_version": EVALUATOR_VERSION,
+        "dataset_sha256": dataset_hashes,
         "environment": {
             "ruspell_version": ruspell_ver,
             "os": f"{platform.system()} {platform.machine()}",
@@ -831,6 +1048,7 @@ def main() -> int:
         },
         "dataset_overlap": overlap_info,
         "layout_benchmark": layout_bench,
+        "fix_clean_benchmark": fix_clean_bench,
         "models": models_out,
     }
 

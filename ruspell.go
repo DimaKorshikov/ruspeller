@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -22,18 +23,34 @@ import (
 // contains no recognized ruspell model files. Use New() for layout/guardrails-only mode.
 var ErrEmptyModelSource = errors.New("ruspell: no recognized model files found")
 
+// engineSnapshot binds the active model arenas and their matching manifest into one
+// immutable atomic snapshot so concurrent reads never observe a torn (model, manifest) pair.
+type engineSnapshot struct {
+	model    *unigramModel
+	manifest *Manifest
+}
+
+// loaderState serializes LoadTable mutations across zero-copy clones and holds a staged
+// manifest bundle until all its declared tables are verified and atomically published.
+type loaderState struct {
+	mu              sync.Mutex
+	pendingManifest *Manifest
+	pendingUnigrams map[string]uint32
+	pendingValidSet *compactValidSet
+	pendingLoaded   map[string]bool
+}
+
 // Engine is a concurrency-safe Russian spellchecker, EN↔RU keyboard layout fixer,
 // and Zero-Harm guardrail engine.
 //
-// Heavy model arenas are stored immutably behind atomic pointers and shared across
-// zero-copy clones created via WithWhitelist, WithOverrides, and WithOptions.
+// Heavy model arenas and manifests are stored immutably behind a single atomic snapshot
+// pointer shared across zero-copy clones created via WithWhitelist, WithOverrides, and WithOptions.
 type Engine struct {
-	model     *atomic.Pointer[unigramModel]
-	manifest  *atomic.Pointer[Manifest]
+	snap      *atomic.Pointer[engineSnapshot]
 	whitelist map[string]struct{}
 	overrides map[string]string
 	opts      Options
-	loadMu    *sync.Mutex
+	loader    *loaderState
 }
 
 // New creates an Engine ready immediately for Zero-Harm guardrails, EN↔RU layout fixing,
@@ -44,10 +61,9 @@ func New(opts ...Options) *Engine {
 		o = opts[0]
 	}
 	return &Engine{
-		model:    &atomic.Pointer[unigramModel]{},
-		manifest: &atomic.Pointer[Manifest]{},
-		opts:     o,
-		loadMu:   &sync.Mutex{},
+		snap:   &atomic.Pointer[engineSnapshot]{},
+		opts:   o,
+		loader: &loaderState{},
 	}
 }
 
@@ -55,11 +71,30 @@ func New(opts ...Options) *Engine {
 // and optional valid-only dictionary words.
 func NewWithUnigrams(unigrams map[string]uint32, validOnly []string, opts ...Options) *Engine {
 	e := New(opts...)
-	e.model.Store(buildUnigramModel(unigrams, validOnly))
+	e.snap.Store(&engineSnapshot{model: buildUnigramModel(unigrams, validOnly)})
 	return e
 }
 
-// Load loads a model directory (manifest.json, unigrams.tsv[.gz], valid_words.tsv[.gz],
+func readFSFileLimited(fsys fs.FS, name string, maxBytes int) ([]byte, error) {
+	f, err := fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil && info.Size() > int64(maxBytes) {
+		return nil, fmt.Errorf("%w: file %q size %d > %d bytes", ErrModelLimitExceeded, name, info.Size(), maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxBytes {
+		return nil, fmt.Errorf("%w: file %q exceeds %d bytes", ErrModelLimitExceeded, name, maxBytes)
+	}
+	return data, nil
+}
+
+// Load loads a model directory (manifest.json, unigrams.tsv[.gz], valid_words.fc[.gz],
 // whitelist.tsv, overrides.tsv) from disk. Returns an error if dir does not exist,
 // is not a directory, contains no recognized model files, or fails manifest validation.
 func Load(dir string, opts ...Options) (*Engine, error) {
@@ -74,56 +109,68 @@ func Load(dir string, opts ...Options) (*Engine, error) {
 }
 
 // LoadMemory loads model tables from an in-memory map of filename -> bytes
-// (ideal for browser WebAssembly thin profile and tests).
+// (ideal for browser WebAssembly thin profile and tests), enforcing resource budgets
+// before copying inputs into MemoryFS.
 func LoadMemory(files map[string][]byte, opts ...Options) (*Engine, error) {
+	if len(files) == 0 {
+		return nil, ErrEmptyModelSource
+	}
+	limits := activeLoadLimits
+	// Pre-validate payload sizes BEFORE NewMemoryFS copies any buffers!
+	for name, data := range files {
+		clean := path.Clean(name)
+		if clean == "manifest.json" {
+			if len(data) > limits.maxManifestBytes {
+				return nil, fmt.Errorf("%w: manifest.json size %d > %d bytes", ErrModelLimitExceeded, len(data), limits.maxManifestBytes)
+			}
+		} else if len(data) > limits.maxCompressedBytes {
+			return nil, fmt.Errorf("%w: file %q size %d > %d bytes", ErrModelLimitExceeded, name, len(data), limits.maxCompressedBytes)
+		}
+	}
 	return LoadFS(NewMemoryFS(files), opts...)
 }
 
 // LoadFS loads model files from any fs.FS with strict manifest validation (schema_version,
-// engine_min_version, declared files, SHA-256 checksums, and entry counts).
+// engine_min_version, declared files, SHA-256 checksums, entry counts, and resource limits).
+// Loading plain tables without manifest.json remains supported for backwards compatibility.
 func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 	if fsys == nil {
 		return nil, ErrEmptyModelSource
 	}
+	limits := activeLoadLimits
 	e := New(opts...)
 
 	var manifest *Manifest
 	loadedAny := false
 
-	if raw, err := fs.ReadFile(fsys, "manifest.json"); err == nil {
+	if raw, err := readFSFileLimited(fsys, "manifest.json", limits.maxManifestBytes); err == nil {
 		m, err := parseAndValidateManifest(raw)
 		if err != nil {
 			return nil, err
 		}
 		manifest = m
-		loadedAny = true
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("ruspell: read manifest.json: %w", err)
 	}
 
 	readDeclaredOrFallback := func(key string, fallbacks []string) (string, []byte, bool, error) {
-		if manifest != nil && len(manifest.Files) > 0 {
+		if manifest != nil {
 			fname, declared := manifest.Files[key]
 			if !declared {
 				return "", nil, false, nil
 			}
-			raw, err := fs.ReadFile(fsys, fname)
+			raw, err := readFSFileLimited(fsys, fname, limits.maxCompressedBytes)
 			if err != nil {
 				return "", nil, false, fmt.Errorf("ruspell: manifest file %q (%s): %w", key, fname, err)
 			}
-			if err := verifyManifestSHA256(manifest, fname, raw); err != nil {
+			if err := verifyManifestSHA256(manifest, fname, raw, true); err != nil {
 				return "", nil, false, err
 			}
 			return fname, raw, true, nil
 		}
 		for _, fname := range fallbacks {
-			raw, err := fs.ReadFile(fsys, fname)
+			raw, err := readFSFileLimited(fsys, fname, limits.maxCompressedBytes)
 			if err == nil {
-				if manifest != nil {
-					if err := verifyManifestSHA256(manifest, fname, raw); err != nil {
-						return "", nil, false, err
-					}
-				}
 				return fname, raw, true, nil
 			}
 			if !errors.Is(err, fs.ErrNotExist) {
@@ -134,16 +181,16 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 	}
 
 	// Verify any additional SHA-256 entries declared in manifest even if keyed differently.
-	if manifest != nil && len(manifest.Files) > 0 {
+	if manifest != nil {
 		for key, fname := range manifest.Files {
 			switch key {
 			case "unigrams", "valid_words", "whitelist", "overrides":
 			default:
-				raw, err := fs.ReadFile(fsys, fname)
+				raw, err := readFSFileLimited(fsys, fname, limits.maxCompressedBytes)
 				if err != nil {
 					return nil, fmt.Errorf("ruspell: manifest file %q (%s): %w", key, fname, err)
 				}
-				if err := verifyManifestSHA256(manifest, fname, raw); err != nil {
+				if err := verifyManifestSHA256(manifest, fname, raw, true); err != nil {
 					return nil, err
 				}
 			}
@@ -154,7 +201,13 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 	if fname, raw, ok, err := readDeclaredOrFallback("unigrams", []string{"unigrams.tsv.gz", "unigrams.tsv"}); err != nil {
 		return nil, err
 	} else if ok {
-		u, rawCnt, err := parseUnigramsTSV(raw)
+		maxEnt := limits.maxUnigramEntries
+		if manifest != nil {
+			if exp, has := manifest.Counts["unigrams"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+		}
+		u, rawCnt, err := parseUnigramsTSV(raw, maxEnt, limits)
 		if err != nil {
 			return nil, fmt.Errorf("ruspell: parse %s: %w", fname, err)
 		}
@@ -169,11 +222,17 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 	if fname, raw, ok, err := readDeclaredOrFallback("valid_words", []string{"valid_words.fc.gz", "valid_words.fc", "valid_words.tsv.gz", "valid_words.tsv"}); err != nil {
 		return nil, err
 	} else if ok {
-		vs, vCnt, err := parseValidSetFromBytes(raw, fname)
+		maxEnt := limits.maxValidWordEntries
+		if manifest != nil {
+			if exp, has := manifest.Counts["valid_words"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+		}
+		vs, vRawCnt, vUniqueCnt, err := parseValidSetFromBytes(raw, fname, maxEnt, limits)
 		if err != nil {
 			return nil, fmt.Errorf("ruspell: parse %s: %w", fname, err)
 		}
-		if err := verifyManifestCount(manifest, "valid_words", vCnt, vCnt); err != nil {
+		if err := verifyManifestCount(manifest, "valid_words", vRawCnt, vUniqueCnt); err != nil {
 			return nil, err
 		}
 		validSet = vs
@@ -183,7 +242,13 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 	if fname, raw, ok, err := readDeclaredOrFallback("whitelist", []string{"whitelist.tsv.gz", "whitelist.tsv"}); err != nil {
 		return nil, err
 	} else if ok {
-		wl, err := parseWordList(raw)
+		maxEnt := limits.maxListEntries
+		if manifest != nil {
+			if exp, has := manifest.Counts["whitelist"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+		}
+		wl, err := parseWordList(raw, maxEnt, limits)
 		if err != nil {
 			return nil, fmt.Errorf("ruspell: parse %s: %w", fname, err)
 		}
@@ -197,7 +262,13 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 	if fname, raw, ok, err := readDeclaredOrFallback("overrides", []string{"overrides.tsv.gz", "overrides.tsv"}); err != nil {
 		return nil, err
 	} else if ok {
-		ov, err := parseOverridesTSV(raw)
+		maxEnt := limits.maxListEntries
+		if manifest != nil {
+			if exp, has := manifest.Counts["overrides"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+		}
+		ov, err := parseOverridesTSV(raw, maxEnt, limits)
 		if err != nil {
 			return nil, fmt.Errorf("ruspell: parse %s: %w", fname, err)
 		}
@@ -212,24 +283,39 @@ func LoadFS(fsys fs.FS, opts ...Options) (*Engine, error) {
 		return nil, ErrEmptyModelSource
 	}
 
-	if manifest != nil {
-		e.manifest.Store(manifest)
-	}
+	var builtModel *unigramModel
 	if len(unigrams) > 0 || validSet != nil {
-		e.model.Store(buildUnigramModelWithValidSet(unigrams, validSet))
+		var err error
+		builtModel, err = buildUnigramModelWithValidSetChecked(unigrams, validSet, limits)
+		if err != nil {
+			return nil, err
+		}
+		if manifest != nil {
+			if _, declared := manifest.Files["unigrams"]; declared {
+				if err := verifyManifestCount(manifest, "unigrams", builtModel.unigramCnt, builtModel.unigramCnt); err != nil {
+					return nil, err
+				}
+			}
+		}
 		if len(unigrams) > 5000 || (validSet != nil && validSet.Len() > 10000) {
 			unigrams = nil
 			runtime.GC()
 			debug.FreeOSMemory()
 		}
 	}
+	e.snap.Store(&engineSnapshot{
+		model:    builtModel,
+		manifest: cloneManifest(manifest),
+	})
 
 	return e, nil
 }
 
 // LoadTable atomically loads or updates a named model table in-place across the engine
-// and all zero-copy clones sharing its arena. On any parse/validation error, the previous
-// consistent model snapshot remains untouched.
+// and all zero-copy clones sharing its arena. When manifest.json is passed via LoadTable,
+// it is staged until all tables declared in that manifest are verified and loaded, then
+// published atomically alongside the new model. On any parse/validation error, the previous
+// consistent (model, manifest) snapshot remains completely untouched.
 //
 // Supported names: "manifest.json", "unigrams.tsv", "unigrams.tsv.gz",
 // "valid_words.fc", "valid_words.fc.gz", "valid_words.tsv", "valid_words.tsv.gz".
@@ -237,72 +323,247 @@ func (e *Engine) LoadTable(name string, data []byte) error {
 	if e == nil {
 		return errors.New("ruspell: nil engine")
 	}
+	limits := activeLoadLimits
 	base := path.Base(name)
-	e.loadMu.Lock()
-	defer e.loadMu.Unlock()
+	e.loader.mu.Lock()
+	defer e.loader.mu.Unlock()
 
-	curManifest := e.manifest.Load()
+	curSnap := e.snap.Load()
+	var curModel *unigramModel
+	var curManifest *Manifest
+	if curSnap != nil {
+		curModel = curSnap.model
+		curManifest = curSnap.manifest
+	}
+
 	switch base {
 	case "manifest.json":
+		if len(data) > limits.maxManifestBytes {
+			return fmt.Errorf("%w: manifest.json size %d > %d bytes", ErrModelLimitExceeded, len(data), limits.maxManifestBytes)
+		}
 		m, err := parseAndValidateManifest(data)
 		if err != nil {
 			return err
 		}
-		e.manifest.Store(m)
-		return nil
-	case "unigrams.tsv", "unigrams.tsv.gz":
-		if curManifest != nil {
-			if err := verifyManifestSHA256(curManifest, base, data); err != nil {
-				return err
+		// Validate that every declared file in manifest.json is supported by LoadTable
+		for key := range m.Files {
+			if key != "unigrams" && key != "valid_words" {
+				return fmt.Errorf("ruspell: LoadTable staged manifest contains unsupported table key %q", key)
 			}
 		}
-		u, rawCnt, err := parseUnigramsTSV(data)
+		e.loader.pendingManifest = m
+		e.loader.pendingUnigrams = nil
+		e.loader.pendingValidSet = nil
+		e.loader.pendingLoaded = make(map[string]bool, len(m.Files))
+		return nil
+
+	case "unigrams.tsv", "unigrams.tsv.gz":
+		return e.loadTableLocked("unigrams", base, data, curModel, curManifest, limits)
+
+	case "valid_words.fc", "valid_words.fc.gz", "valid_words.tsv", "valid_words.tsv.gz":
+		return e.loadTableLocked("valid_words", base, data, curModel, curManifest, limits)
+
+	default:
+		return fmt.Errorf("ruspell: unknown table %q", name)
+	}
+}
+
+func (e *Engine) loadTableLocked(key, base string, data []byte, curModel *unigramModel, curManifest *Manifest, limits modelLoadLimits) error {
+	// Enforce compressed payload budget BEFORE hashing or parsing!
+	if len(data) > limits.maxCompressedBytes {
+		return fmt.Errorf("%w: table %s size %d > %d bytes", ErrModelLimitExceeded, base, len(data), limits.maxCompressedBytes)
+	}
+
+	// Case 1: Filling a staged manifest bundle atomically
+	if pm := e.loader.pendingManifest; pm != nil {
+		declaredFile, ok := pm.Files[key]
+		if !ok {
+			return fmt.Errorf("ruspell: table %q is not declared in staged manifest %s", key, pm.ModelVersion)
+		}
+		if declaredFile != base {
+			return fmt.Errorf("ruspell: staged manifest expects %s for %q, got %s", declaredFile, key, base)
+		}
+		if err := verifyManifestSHA256(pm, base, data, true); err != nil {
+			return err
+		}
+		switch key {
+		case "unigrams":
+			maxEnt := limits.maxUnigramEntries
+			if exp, has := pm.Counts["unigrams"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+			u, rawCnt, err := parseUnigramsTSV(data, maxEnt, limits)
+			if err != nil {
+				return fmt.Errorf("ruspell: parse %s: %w", base, err)
+			}
+			if err := verifyManifestCount(pm, "unigrams", rawCnt, len(u)); err != nil {
+				return err
+			}
+			e.loader.pendingUnigrams = u
+			e.loader.pendingLoaded["unigrams"] = true
+		case "valid_words":
+			maxEnt := limits.maxValidWordEntries
+			if exp, has := pm.Counts["valid_words"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+			vs, vRawCnt, vUniqueCnt, err := parseValidSetFromBytes(data, base, maxEnt, limits)
+			if err != nil {
+				return fmt.Errorf("ruspell: parse %s: %w", base, err)
+			}
+			if err := verifyManifestCount(pm, "valid_words", vRawCnt, vUniqueCnt); err != nil {
+				return err
+			}
+			e.loader.pendingValidSet = vs
+			e.loader.pendingLoaded["valid_words"] = true
+		}
+
+		// Commit atomically ONLY when every declared file in pendingManifest has been loaded
+		if len(e.loader.pendingLoaded) == len(pm.Files) {
+			var nextModel *unigramModel
+			if e.loader.pendingUnigrams != nil {
+				var err error
+				nextModel, err = buildUnigramModelWithValidSetChecked(e.loader.pendingUnigrams, e.loader.pendingValidSet, limits)
+				if err != nil {
+					return err
+				}
+			} else if e.loader.pendingValidSet != nil {
+				nextModel = &unigramModel{validSet: e.loader.pendingValidSet}
+			}
+			e.snap.Store(&engineSnapshot{
+				model:    nextModel,
+				manifest: cloneManifest(pm),
+			})
+			e.loader.pendingManifest = nil
+			e.loader.pendingUnigrams = nil
+			e.loader.pendingValidSet = nil
+			e.loader.pendingLoaded = nil
+		}
+		return nil
+	}
+
+	// Case 2: Direct update / overlay addition without a new staged manifest.
+	// If the active manifest explicitly declares this key, validate SHA-256 and count strictly.
+	// If the key is NOT declared in the active manifest (overlay extension), allow adding it
+	// without breaking existing tables or corrupting the active manifest.
+	strictAgainstActive := curManifest != nil && curManifest.Files[key] != ""
+	if strictAgainstActive {
+		if curManifest.Files[key] != base {
+			return fmt.Errorf("ruspell: active manifest expects %s for %q, got %s", curManifest.Files[key], key, base)
+		}
+		if err := verifyManifestSHA256(curManifest, base, data, true); err != nil {
+			return err
+		}
+	}
+
+	switch key {
+	case "unigrams":
+		maxEnt := limits.maxUnigramEntries
+		if strictAgainstActive {
+			if exp, has := curManifest.Counts["unigrams"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
+			}
+		}
+		u, rawCnt, err := parseUnigramsTSV(data, maxEnt, limits)
 		if err != nil {
 			return fmt.Errorf("ruspell: parse %s: %w", base, err)
 		}
-		if curManifest != nil {
+		if strictAgainstActive {
 			if err := verifyManifestCount(curManifest, "unigrams", rawCnt, len(u)); err != nil {
 				return err
 			}
 		}
 		var existingValidSet *compactValidSet
-		if cur := e.model.Load(); cur != nil {
-			existingValidSet = cur.validSet
+		if curModel != nil {
+			existingValidSet = curModel.validSet
 		}
-		e.model.Store(buildUnigramModelWithValidSet(u, existingValidSet))
+		nextModel, err := buildUnigramModelWithValidSetChecked(u, existingValidSet, limits)
+		if err != nil {
+			return err
+		}
+		e.snap.Store(&engineSnapshot{
+			model:    nextModel,
+			manifest: curManifest,
+		})
 		return nil
-	case "valid_words.fc", "valid_words.fc.gz", "valid_words.tsv", "valid_words.tsv.gz":
-		if curManifest != nil {
-			if err := verifyManifestSHA256(curManifest, base, data); err != nil {
-				return err
+
+	case "valid_words":
+		maxEnt := limits.maxValidWordEntries
+		if strictAgainstActive {
+			if exp, has := curManifest.Counts["valid_words"]; has && exp >= 0 && exp < maxEnt {
+				maxEnt = exp + 1
 			}
 		}
-		vs, vCnt, err := parseValidSetFromBytes(data, base)
+		vs, vRawCnt, vUniqueCnt, err := parseValidSetFromBytes(data, base, maxEnt, limits)
 		if err != nil {
 			return fmt.Errorf("ruspell: parse %s: %w", base, err)
 		}
-		if curManifest != nil {
-			if err := verifyManifestCount(curManifest, "valid_words", vCnt, vCnt); err != nil {
+		if strictAgainstActive {
+			if err := verifyManifestCount(curManifest, "valid_words", vRawCnt, vUniqueCnt); err != nil {
 				return err
 			}
 		}
-		// Reuse existing unigram table & SymSpell delete index in O(1) without rebuilding!
-		cur := e.model.Load()
-		if cur != nil {
-			e.model.Store(&unigramModel{
-				words:      cur.words,
-				deletes:    cur.deletes,
+		var nextModel *unigramModel
+		if curModel != nil {
+			nextModel = &unigramModel{
+				words:      curModel.words,
+				deletes:    curModel.deletes,
 				validSet:   vs,
-				unigramCnt: cur.unigramCnt,
-				maxFreq:    cur.maxFreq,
-			})
+				unigramCnt: curModel.unigramCnt,
+				maxFreq:    curModel.maxFreq,
+			}
 		} else {
-			e.model.Store(&unigramModel{validSet: vs})
+			nextModel = &unigramModel{validSet: vs}
 		}
+		e.snap.Store(&engineSnapshot{
+			model:    nextModel,
+			manifest: curManifest,
+		})
 		return nil
-	default:
-		return fmt.Errorf("ruspell: unknown table %q", name)
 	}
+	return fmt.Errorf("ruspell: unsupported table key %q", key)
+}
+
+func cloneManifest(m *Manifest) *Manifest {
+	if m == nil {
+		return nil
+	}
+	cp := &Manifest{
+		SchemaVersion:    m.SchemaVersion,
+		ModelVersion:     m.ModelVersion,
+		EngineMinVersion: m.EngineMinVersion,
+	}
+	if m.Files != nil {
+		cp.Files = make(map[string]string, len(m.Files))
+		for k, v := range m.Files {
+			cp.Files[k] = v
+		}
+	}
+	if m.Counts != nil {
+		cp.Counts = make(map[string]int, len(m.Counts))
+		for k, v := range m.Counts {
+			cp.Counts[k] = v
+		}
+	}
+	if m.SHA256 != nil {
+		cp.SHA256 = make(map[string]string, len(m.SHA256))
+		for k, v := range m.SHA256 {
+			cp.SHA256[k] = v
+		}
+	}
+	return cp
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseAndValidateManifest(raw []byte) (*Manifest, error) {
@@ -314,25 +575,48 @@ func parseAndValidateManifest(raw []byte) (*Manifest, error) {
 		return nil, fmt.Errorf("ruspell: unsupported model schema_version %d (engine supports 1..%d)",
 			m.SchemaVersion, ModelSchemaVersion)
 	}
-	if m.EngineMinVersion != "" {
-		ok, err := engineSatisfiesMinVersion(Version, m.EngineMinVersion)
-		if err != nil {
-			return nil, fmt.Errorf("ruspell: invalid manifest engine_min_version %q: %w", m.EngineMinVersion, err)
+	if strings.TrimSpace(m.ModelVersion) == "" {
+		return nil, errors.New("ruspell: manifest.json missing required model_version")
+	}
+	if strings.TrimSpace(m.EngineMinVersion) == "" {
+		return nil, errors.New("ruspell: manifest.json missing required engine_min_version")
+	}
+	ok, err := engineSatisfiesMinVersion(Version, m.EngineMinVersion)
+	if err != nil {
+		return nil, fmt.Errorf("ruspell: invalid manifest engine_min_version %q: %w", m.EngineMinVersion, err)
+	}
+	if !ok {
+		return nil, fmt.Errorf("ruspell: model requires engine >= %s, current engine is %s",
+			m.EngineMinVersion, Version)
+	}
+	if len(m.Files) == 0 {
+		return nil, errors.New("ruspell: manifest.json must declare at least one model file in files")
+	}
+	for key, fname := range m.Files {
+		if strings.TrimSpace(key) == "" || strings.TrimSpace(fname) == "" || !fs.ValidPath(fname) {
+			return nil, fmt.Errorf("ruspell: manifest.json invalid file declaration %q -> %q", key, fname)
 		}
-		if !ok {
-			return nil, fmt.Errorf("ruspell: model requires engine >= %s, current engine is %s",
-				m.EngineMinVersion, Version)
+		sum, hasSum := m.SHA256[fname]
+		if !hasSum || !isValidSHA256Hex(sum) {
+			return nil, fmt.Errorf("ruspell: manifest.json missing or invalid sha256 for %q (%s)", key, fname)
+		}
+		cnt, hasCnt := m.Counts[key]
+		if !hasCnt || cnt < 0 {
+			return nil, fmt.Errorf("ruspell: manifest.json missing or invalid count for %q", key)
 		}
 	}
 	return &m, nil
 }
 
-func verifyManifestSHA256(m *Manifest, fname string, raw []byte) error {
-	if m == nil || len(m.SHA256) == 0 {
+func verifyManifestSHA256(m *Manifest, fname string, raw []byte, required bool) error {
+	if m == nil {
 		return nil
 	}
 	expected, ok := m.SHA256[fname]
 	if !ok {
+		if required {
+			return fmt.Errorf("ruspell: manifest missing sha256 for %s", fname)
+		}
 		return nil
 	}
 	sum := sha256.Sum256(raw)
@@ -344,47 +628,158 @@ func verifyManifestSHA256(m *Manifest, fname string, raw []byte) error {
 }
 
 func verifyManifestCount(m *Manifest, key string, rawCount, uniqueCount int) error {
-	if m == nil || len(m.Counts) == 0 {
+	if m == nil {
 		return nil
 	}
 	expected, ok := m.Counts[key]
 	if !ok {
-		return nil
+		return fmt.Errorf("ruspell: manifest missing count for %q", key)
 	}
-	if expected != rawCount && expected != uniqueCount {
-		return fmt.Errorf("ruspell: manifest count mismatch for %q: expected %d, got %d (unique %d)",
+	if rawCount != expected || uniqueCount != expected {
+		return fmt.Errorf("ruspell: manifest count mismatch for %q: expected %d, got %d raw / %d unique",
 			key, expected, rawCount, uniqueCount)
 	}
 	return nil
 }
 
-func parseSemVerCore(v string) (int, int, int, error) {
-	core, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(v), "v"), "-")
+func isValidSemVerIdent(id string, isPrerelease bool) bool {
+	if id == "" {
+		return false
+	}
+	allDigits := true
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isDig := c >= '0' && c <= '9'
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'
+		if !isDig && !isAlpha {
+			return false
+		}
+		if !isDig {
+			allDigits = false
+		}
+	}
+	if isPrerelease && allDigits && len(id) > 1 && id[0] == '0' {
+		return false
+	}
+	return true
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSemVerStrict(v string) (int, int, int, []string, error) {
+	s := strings.TrimSpace(v)
+	s = strings.TrimPrefix(s, "v")
+	if coreAndPre, build, hasPlus := strings.Cut(s, "+"); hasPlus {
+		if build == "" {
+			return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: empty build metadata", v)
+		}
+		for _, id := range strings.Split(build, ".") {
+			if !isValidSemVerIdent(id, false) {
+				return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: bad build metadata %q", v, id)
+			}
+		}
+		s = coreAndPre
+	}
+	core, pre, hasPre := strings.Cut(s, "-")
+	var preParts []string
+	if hasPre {
+		if pre == "" {
+			return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: empty prerelease", v)
+		}
+		preParts = strings.Split(pre, ".")
+		for _, id := range preParts {
+			if !isValidSemVerIdent(id, true) {
+				return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: bad prerelease %q", v, id)
+			}
+		}
+	}
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
-		return 0, 0, 0, fmt.Errorf("invalid semver %q", v)
+		return 0, 0, 0, nil, fmt.Errorf("invalid semver %q", v)
 	}
-	maj, err := strconv.Atoi(parts[0])
+	parseNonNeg := func(p string) (int, error) {
+		if p == "" || !isAllDigits(p) {
+			return 0, fmt.Errorf("invalid semver %q", v)
+		}
+		if len(p) > 1 && p[0] == '0' {
+			return 0, fmt.Errorf("invalid semver %q: leading zero", v)
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return 0, fmt.Errorf("invalid semver %q", v)
+		}
+		return n, nil
+	}
+	maj, err := parseNonNeg(parts[0])
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, nil, err
 	}
-	min, err := strconv.Atoi(parts[1])
+	min, err := parseNonNeg(parts[1])
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, nil, err
 	}
-	pat, err := strconv.Atoi(parts[2])
+	pat, err := parseNonNeg(parts[2])
 	if err != nil {
-		return 0, 0, 0, err
+		return 0, 0, 0, nil, err
 	}
-	return maj, min, pat, nil
+	return maj, min, pat, preParts, nil
+}
+
+func compareSemVerPrerelease(a, b []string) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] == b[i] {
+			continue
+		}
+		aNum := isAllDigits(a[i])
+		bNum := isAllDigits(b[i])
+		if aNum && bNum {
+			av, _ := strconv.Atoi(a[i])
+			bv, _ := strconv.Atoi(b[i])
+			if av < bv {
+				return -1
+			}
+			if av > bv {
+				return 1
+			}
+			continue
+		}
+		if aNum != bNum {
+			// SemVer 2.0: numeric identifiers always have lower precedence than non-numeric
+			if aNum {
+				return -1
+			}
+			return 1
+		}
+		if a[i] < b[i] {
+			return -1
+		}
+		return 1
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
 }
 
 func engineSatisfiesMinVersion(engineVer, minVer string) (bool, error) {
-	emaj, emin, epat, err := parseSemVerCore(engineVer)
+	emaj, emin, epat, epre, err := parseSemVerStrict(engineVer)
 	if err != nil {
 		return false, err
 	}
-	mmaj, mmin, mpat, err := parseSemVerCore(minVer)
+	mmaj, mmin, mpat, mpre, err := parseSemVerStrict(minVer)
 	if err != nil {
 		return false, err
 	}
@@ -394,7 +789,20 @@ func engineSatisfiesMinVersion(engineVer, minVer string) (bool, error) {
 	if emin != mmin {
 		return emin > mmin, nil
 	}
-	return epat >= mpat, nil
+	if epat != mpat {
+		return epat > mpat, nil
+	}
+	// Release > prerelease on equal core version (SemVer 2.0)
+	if len(epre) == 0 && len(mpre) == 0 {
+		return true, nil
+	}
+	if len(epre) == 0 {
+		return true, nil
+	}
+	if len(mpre) == 0 {
+		return false, nil
+	}
+	return compareSemVerPrerelease(epre, mpre) >= 0, nil
 }
 
 // WithWhitelist returns a lightweight zero-copy clone of Engine sharing the heavy
@@ -443,24 +851,32 @@ func (e *Engine) WithOptions(opts Options) *Engine {
 
 func (e *Engine) shallowClone() *Engine {
 	return &Engine{
-		model:     e.model,
-		manifest:  e.manifest,
+		snap:      e.snap,
 		whitelist: e.whitelist,
 		overrides: e.overrides,
 		opts:      e.opts,
-		loadMu:    e.loadMu,
+		loader:    e.loader,
 	}
 }
 
-// Manifest returns the loaded model manifest, or nil if none was loaded.
-func (e *Engine) Manifest() *Manifest {
-	if e == nil || e.manifest == nil {
+func (e *Engine) loadSnapshot() *engineSnapshot {
+	if e == nil || e.snap == nil {
 		return nil
 	}
-	return e.manifest.Load()
+	return e.snap.Load()
 }
 
-// Stats returns counts for the loaded model arenas and overlays.
+// Manifest returns a deep copy of the loaded model manifest, or nil if none was loaded.
+// Mutating the returned Manifest never affects the Engine or its clones.
+func (e *Engine) Manifest() *Manifest {
+	snap := e.loadSnapshot()
+	if snap == nil || snap.manifest == nil {
+		return nil
+	}
+	return cloneManifest(snap.manifest)
+}
+
+// Stats returns counts for the loaded model arenas and overlays from one consistent snapshot.
 func (e *Engine) Stats() Stats {
 	if e == nil {
 		return Stats{}
@@ -469,25 +885,19 @@ func (e *Engine) Stats() Stats {
 		Whitelist: len(e.whitelist),
 		Overrides: len(e.overrides),
 	}
-	if m := e.model.Load(); m != nil {
-		st.ValidWords = m.totalValidCount()
-		st.Unigrams = m.unigramCnt
-		if m.deletes != nil {
-			st.DeleteKeys = m.deletes.keys
+	if snap := e.loadSnapshot(); snap != nil {
+		if m := snap.model; m != nil {
+			st.ValidWords = m.totalValidCount()
+			st.Unigrams = m.unigramCnt
+			if m.deletes != nil {
+				st.DeleteKeys = m.deletes.keys
+			}
+		}
+		if snap.manifest != nil {
+			st.ModelVersion = snap.manifest.ModelVersion
 		}
 	}
-	if man := e.manifest.Load(); man != nil {
-		st.ModelVersion = man.ModelVersion
-	}
 	return st
-}
-
-func (e *Engine) isValidWord(norm string) bool {
-	if e == nil || e.model == nil {
-		return false
-	}
-	m := e.model.Load()
-	return m != nil && m.isValid(norm)
 }
 
 // Fix repairs keyboard layout errors and spelling typos using the engine's default Options.
@@ -545,6 +955,12 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		}
 	}
 
+	// Take one consistent immutable model snapshot for the entire CheckWithOptions call.
+	var model *unigramModel
+	if snap := e.loadSnapshot(); snap != nil {
+		model = snap.model
+	}
+
 	// Pass 1 & Pass 2: Evaluate keyboard layout candidates within local sentence/line clauses
 	layoutDecs := make([]layoutDecision, len(tokens))
 	if !opts.DisableLayout {
@@ -571,7 +987,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					continue
 				}
 				if !opts.IgnoreLatin && isAllASCII(tok.Text) {
-					dec := e.evaluateLayoutToken(tok, opts, textHasLower)
+					dec := e.evaluateLayoutToken(tok, opts, textHasLower, model)
 					layoutDecs[i] = dec
 					if dec.strong {
 						strongENToRU++
@@ -582,7 +998,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 						}
 					}
 				} else if !opts.DisableRUToENLayout && isPureCyrillicWord(tok.Text) {
-					if dec := e.evaluateRUToENLayoutToken(tok, opts); dec.convert {
+					if dec := e.evaluateRUToENLayoutToken(tok, opts, model); dec.convert {
 						layoutDecs[i] = dec
 					}
 				}
@@ -617,11 +1033,6 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 
 			clauseStart = clauseEnd
 		}
-	}
-
-	model := (*unigramModel)(nil)
-	if e != nil && e.model != nil {
-		model = e.model.Load()
 	}
 
 	var corrections []Correction
@@ -700,7 +1111,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 			fixed := dec.converted
 
 			// If EN->RU converted Cyrillic word ALSO has a typo and model is loaded, refine it!
-			if !opts.DisableTypos && model != nil && isPureCyrillicWord(fixed) && !e.isValidWord(normalizeKey(fixed)) {
+			if !opts.DisableTypos && model != nil && isPureCyrillicWord(fixed) && !model.isValid(normalizeKey(fixed)) {
 				if cands, conf, tied := model.suggestTypo(fixed, opts); len(cands) > 0 && conf >= 0.78 && !(opts.Profile == ProfileSafe && tied) {
 					fixed = preserveCase(fixed, cands[0].Word)
 				}
@@ -731,7 +1142,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 			prevEndByte = tok.ByteEnd
 			continue
 		}
-		if e.isProtected(tok, opts) != protectNone {
+		if e.isProtected(tok, opts, model) != protectNone {
 			prevNormWord = norm
 			prevEndByte = tok.ByteEnd
 			continue

@@ -12,12 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = ROOT / "model"
 
 SCHEMA_VERSION = 1
-DEFAULT_MODEL_VERSION = "2026.11.1"
+DEFAULT_MODEL_VERSION = "2026.11.2"
 DEFAULT_ENGINE_MIN_VERSION = "0.1.0"
 
 KNOWN_MODEL_FILES = [
     ("unigrams", ("unigrams.tsv.gz", "unigrams.tsv")),
     ("valid_words", ("valid_words.fc.gz", "valid_words.tsv.gz", "valid_words.tsv")),
+    ("bigrams", ("bigrams.tsv.gz", "bigrams.tsv")),
     ("whitelist", ("whitelist.tsv.gz", "whitelist.tsv")),
     ("overrides", ("overrides.tsv.gz", "overrides.tsv")),
 ]
@@ -112,6 +113,36 @@ def main() -> int:
             if existing.get(field) != manifest.get(field):
                 print(f"[manifest] FAIL: mismatch in {field}", file=sys.stderr)
                 return 1
+        # Verify explicit licensing provenance and quantization grid when declared
+        prov = existing.get("provenance") or {}
+        if not prov.get("model_data_license") or not prov.get("file_licenses"):
+            print("[manifest] FAIL: missing model_data_license / file_licenses in provenance", file=sys.stderr)
+            return 1
+        qspec = prov.get("quantization")
+        if isinstance(qspec, dict) and isinstance(qspec.get("levels"), list):
+            allowed = set(int(x) for x in qspec["levels"])
+            uni_fname = existing["files"].get("unigrams")
+            if uni_fname:
+                uni_path = args.model_dir / uni_fname
+                opener = gzip.open if uni_path.suffix == ".gz" else open
+                distinct_vals: set[int] = set()
+                with opener(uni_path, "rt", encoding="utf-8") as f:
+                    for line in f:
+                        s = line.strip()
+                        if not s or s.startswith("#"):
+                            continue
+                        parts = s.split("\t")
+                        if len(parts) < 2:
+                            print(f"[manifest] FAIL: missing frequency in {uni_fname}", file=sys.stderr)
+                            return 1
+                        val = int(parts[1])
+                        if val not in allowed:
+                            print(f"[manifest] FAIL: frequency {val} not in declared quantization levels", file=sys.stderr)
+                            return 1
+                        distinct_vals.add(val)
+                if len(distinct_vals) > len(allowed):
+                    print("[manifest] FAIL: distinct frequencies exceed quantization levels", file=sys.stderr)
+                    return 1
         print(f"[manifest] OK: {out_path} verified ({manifest['counts']})")
         return 0
 

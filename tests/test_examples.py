@@ -35,7 +35,7 @@ EXPECTED_GO_OUTPUTS = {
         '"синхрофазотрон"',
     ],
     "04_load_model": [
-        "Model 2026.11.1:",
+        "Model 2026.11.",
         "-> привет, хочу купить телефон и кроссовки!",
         "-> Нужен аккумулятор и монитор для RTX-4070",
         "-> купить макита и болгарка по цене 15000 руб",
@@ -115,13 +115,27 @@ class TestPublicExamples(unittest.TestCase):
                 self.assertIn("colab.research.google.com/github/DimaKorshikov/ruspeller/", first_src)
 
                 code_cells = 0
+                exec_globals: dict = {}
                 for idx, cell in enumerate(cells):
                     src = "".join(cell.get("source", []))
                     self.assertIsNone(secret_re.search(src), f"Hardcoded API key in {nb_path.name} cell {idx}")
                     if cell.get("cell_type") == "code":
                         code_cells += 1
                         self.assertEqual(cell.get("outputs"), [], f"Non-empty outputs in {nb_path.name} cell {idx}")
-                        compile(src, f"{nb_path.name}#cell{idx}", "exec")
+                        code_obj = compile(src, f"{nb_path.name}#cell{idx}", "exec")
+                        # Execute every local cell in CI and capture output to verify live correctness
+                        import contextlib, io
+
+                        buf = io.StringIO()
+                        old_cwd = os.getcwd()
+                        try:
+                            os.chdir(ROOT)
+                            with contextlib.redirect_stdout(buf):
+                                exec(code_obj, exec_globals)
+                        finally:
+                            os.chdir(old_cwd)
+                        out_txt = buf.getvalue().strip()
+                        self.assertTrue(out_txt, f"{nb_path.name} cell {idx} produced empty output")
                 self.assertGreaterEqual(code_cells, 4)
 
 

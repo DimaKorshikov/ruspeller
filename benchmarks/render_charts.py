@@ -103,7 +103,7 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
         f"<title>Бенчмарк ruspell {esc(ru_ver)} против прямых конкурентов: F1, Broken Rate, скорость и пик RSS</title>",
         f'<rect width="{W}" height="{H}" rx="14" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
         f'<text x="28" y="34" font-family="{FONT}" font-size="17.5" font-weight="700" fill="{t["ink"]}">Бенчмарк корректоров: F1 и порча чистых слов (Broken Rate)</text>',
-        f'<text x="28" y="60" font-family="{FONT}" font-size="11.5" fill="{t["muted"]}">Отдельный процесс · Единый оценщик · RUSpellRU (2 008) и MultidomainGold (4 107) · Go GOMAXPROCS=1</text>',
+        f'<text x="28" y="60" font-family="{FONT}" font-size="11.5" fill="{t["muted"]}">Отдельный процесс · Единый оценщик v2.0 · RUSpellRU (2 008) и MultidomainGold (4 107) · Go GOMAXPROCS=1</text>',
         f'<rect data-pill="1" x="676" y="15" width="260" height="26" rx="13" fill="{t["green_soft"]}" stroke="{t["green"]}" stroke-opacity="0.35"/>',
         f'<text x="806" y="32" text-anchor="middle" font-family="{FONT}" font-size="11.2" font-weight="700" fill="{t["green"]}">{esc(pill_txt)}</text>',
     ]

@@ -95,7 +95,8 @@ type Options struct {
 	// IgnoreLatin skips pure-Latin words (neither EN->RU layout conversion nor spelling edits).
 	IgnoreLatin bool
 
-	// IgnoreCapitalization disables capitalization-only warnings.
+	// IgnoreCapitalization is accepted for Speller bitmask compatibility
+	// (v0.1.x does not emit ErrorCapitalization warnings).
 	IgnoreCapitalization bool
 
 	// FindRepeatWords highlights consecutive duplicate words (e.g. "на на Кипр").

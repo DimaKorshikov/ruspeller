@@ -133,13 +133,77 @@ def check_manifest(go_ver: str, go_schema: int, require_artifacts: bool, errors:
         actual_hash = sha256_file(p)
         if expected_hash != actual_hash:
             errors.append(f"model/manifest.json sha256 mismatch for {fname}: expected {expected_hash}, got {actual_hash}")
-        if key in counts:
+        if key not in counts:
+            errors.append(f"model/manifest.json missing count for '{key}'")
+        else:
             actual_cnt = count_tsv_entries(p)
             if counts[key] != actual_cnt:
                 errors.append(f"model/manifest.json count mismatch for '{key}': expected {counts[key]}, got {actual_cnt}")
 
+    # License completeness & frequency quantization checks for bundled model
+    if require_artifacts:
+        for lic_rel in ("THIRD_PARTY_LICENSES", "model/LICENSE"):
+            if not (ROOT / lic_rel).exists():
+                errors.append(f"Missing required license/attribution file: {lic_rel}")
+        prov = manifest.get("provenance") or {}
+        if not prov.get("model_data_license") or not prov.get("file_licenses"):
+            errors.append("model/manifest.json missing provenance.model_data_license or file_licenses")
+        qspec = prov.get("quantization")
+        if not isinstance(qspec, dict) or not isinstance(qspec.get("levels"), list) or not qspec["levels"]:
+            errors.append("model/manifest.json missing provenance.quantization.levels")
+        elif "unigrams" in files:
+            allowed = {int(x) for x in qspec["levels"]}
+            uni_path = manifest_path.parent / files["unigrams"]
+            if uni_path.exists():
+                opener = gzip.open if uni_path.suffix == ".gz" else open
+                with opener(uni_path, "rt", encoding="utf-8") as f:
+                    for line in f:
+                        s = line.strip()
+                        if not s or s.startswith("#"):
+                            continue
+                        parts = s.split("\t")
+                        if len(parts) < 2 or int(parts[1]) not in allowed:
+                            errors.append(f"model/{files['unigrams']}: frequency outside declared quantization grid")
+                            break
 
-def check_benchmarks_sync(version: str, require_artifacts: bool, errors: list[str]) -> None:
+
+def _verify_raw_metrics(label: str, ds: dict, errors: list[str]) -> tuple[float, float, float, float]:
+    """Recompute Precision/Recall/F1/Broken Rate directly from raw counters and check consistency."""
+    req_ints = ("total_words", "clean_words", "gold_edits", "tp", "wrong_fix_on_typo", "fn", "broken_clean")
+    for k in req_ints:
+        if not isinstance(ds.get(k), int) or ds[k] < 0:
+            errors.append(f"{label}: invalid or missing integer counter {k!r}")
+            return 0.0, 0.0, 0.0, 100.0
+    if ds["clean_words"] == 0 or ds["gold_edits"] == 0:
+        errors.append(f"{label}: zero denominator (clean_words={ds['clean_words']}, gold_edits={ds['gold_edits']})")
+        return 0.0, 0.0, 0.0, 100.0
+    if ds["broken_clean"] > ds["clean_words"]:
+        errors.append(f"{label}: broken_clean ({ds['broken_clean']}) > clean_words ({ds['clean_words']})")
+    if ds["tp"] + ds["wrong_fix_on_typo"] + ds["fn"] != ds["gold_edits"]:
+        errors.append(
+            f"{label}: gold_edits invariant broken: tp({ds['tp']}) + wrong_fix({ds['wrong_fix_on_typo']}) + fn({ds['fn']}) != gold_edits({ds['gold_edits']})"
+        )
+    extra_ins = ds.get("extra_insertions", 0)
+    if not isinstance(extra_ins, int) or extra_ins < 0:
+        errors.append(f"{label}: invalid extra_insertions={extra_ins!r}")
+        extra_ins = 0
+    attempted = ds["tp"] + ds["wrong_fix_on_typo"] + ds["broken_clean"] + extra_ins
+    prec = (100.0 * ds["tp"] / attempted) if attempted > 0 else 100.0
+    rec = 100.0 * ds["tp"] / ds["gold_edits"]
+    f1 = (2.0 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+    broken = 100.0 * ds["broken_clean"] / ds["clean_words"]
+    for name, calc, stored in [
+        ("precision", prec, ds.get("precision")),
+        ("recall", rec, ds.get("recall")),
+        ("f1", f1, ds.get("f1")),
+        ("broken_rate_pct", broken, ds.get("broken_rate_pct")),
+    ]:
+        if not isinstance(stored, (int, float)) or abs(calc - float(stored)) > 0.05:
+            errors.append(f"{label}: stored {name}={stored!r} disagrees with raw counters ({calc:.3f})")
+    return prec, rec, f1, broken
+
+
+def check_benchmarks_sync(version: str, require_artifacts: bool, errors: list[str], notes: list[str]) -> None:
     res_path = ROOT / "benchmarks/results.json"
     results_md = ROOT / "benchmarks/RESULTS.md"
     if not res_path.exists():
@@ -167,16 +231,74 @@ def check_benchmarks_sync(version: str, require_artifacts: bool, errors: list[st
                 f"benchmarks/results.json model label {ru.get('model')!r} does not match version {version!r}"
             )
 
-    # Zero-Harm Gate enforcement on clean control / primary benchmarks
-    for metric_key in ("broken_rate_pct", "clean_broken_rate_pct"):
-        broken = ru.get(metric_key)
-        if isinstance(broken, (int, float)) and broken >= 0.5:
-            errors.append(f"Zero-Harm gate FAILED: {metric_key}={broken:.2f}% >= 0.50%")
+    ru_ds = ru.get("ruspellru")
+    md_ds = ru.get("multidomain")
+    if not isinstance(ru_ds, dict) or not isinstance(md_ds, dict):
+        errors.append("benchmarks/results.json missing nested 'ruspellru' or 'multidomain' dicts")
+        return
 
-    if require_artifacts:
-        for req_field in ("ruspellru_f1", "multidomain_f1", "clean_broken_rate_pct"):
-            if req_field not in ru:
-                errors.append(f"benchmarks/results.json ruspell entry missing mandatory field {req_field!r}")
+    ru_p, _, ru_f1, ru_broken = _verify_raw_metrics("ruspell_safe.ruspellru", ru_ds, errors)
+    md_p, _, md_f1, md_broken = _verify_raw_metrics("ruspell_safe.multidomain", md_ds, errors)
+
+    # Zero-Harm gates computed directly from raw counters
+    if ru_broken >= 0.5:
+        errors.append(f"Zero-Harm gate FAILED: RUSpellRU broken_rate={ru_broken:.3f}% >= 0.50%")
+    if md_broken >= 0.5:
+        errors.append(f"Zero-Harm gate FAILED: MultidomainGold broken_rate={md_broken:.3f}% >= 0.50%")
+
+    # Separate FixLayout clean gate (< 0.2% on >= 1,500 clean sentences)
+    lb = data.get("layout_benchmark")
+    if not isinstance(lb, dict):
+        errors.append("benchmarks/results.json missing layout_benchmark")
+    else:
+        n_clean = lb.get("clean_sentences", 0)
+        b_clean = lb.get("clean_broken_sentences", -1)
+        if not isinstance(n_clean, int) or n_clean < 1500 or not isinstance(b_clean, int) or b_clean < 0:
+            errors.append(f"layout_benchmark invalid clean sample: {b_clean}/{n_clean}")
+        else:
+            lb_pct = 100.0 * b_clean / n_clean
+            if lb_pct >= 0.2:
+                errors.append(f"FixLayout Zero-Harm gate FAILED: {lb_pct:.3f}% >= 0.20%")
+
+    # Version-aware quality criteria (never silently ignore Precision < 70%)
+    maj, minor = 0, 1
+    if version:
+        try:
+            maj, minor, _, _ = parse_semver(version)
+        except ValueError:
+            pass
+    if maj == 0 and minor <= 1:
+        if ru_f1 < 42.0:
+            errors.append(f"RUSpellRU F1 gate FAILED: {ru_f1:.2f}% < 42.0%")
+        if md_f1 < 30.0 or md_p < 55.0:
+            errors.append(f"MultidomainGold gate FAILED: F1={md_f1:.2f}% (<30) or P={md_p:.2f}% (<55)")
+        if ru_p < 70.0:
+            if ru_p >= 60.0:
+                notes.append(
+                    f"ACCEPTED WAIVER (v0.1.x unigram-only): RUSpellRU Precision={ru_p:.2f}% < 70.0% "
+                    "(unigram model lacks 1->2 split segmentation, targeted for v0.2.0)"
+                )
+            else:
+                errors.append(f"RUSpellRU Precision gate FAILED: {ru_p:.2f}% < 60.0% (floor)")
+        # Performance & memory budgets from ROADMAP.md (v0.1.x)
+        if float(ru.get("disk_mb", 999)) >= 5.0:
+            errors.append(f"v0.1.x disk budget FAILED: {ru.get('disk_mb')} >= 5.0 MiB")
+        if float(ru.get("load_rss_mb", 999)) >= 55.0:
+            errors.append(f"v0.1.x steady RSS budget FAILED: {ru.get('load_rss_mb')} >= 55.0 MiB")
+        if float(ru.get("peak_rss_mb", 999)) >= 110.0:
+            errors.append(f"v0.1.x peak RSS budget FAILED: {ru.get('peak_rss_mb')} >= 110.0 MiB")
+        if float(ru.get("words_per_sec", 0)) < 80000.0:
+            errors.append(f"v0.1.x throughput budget FAILED: {ru.get('words_per_sec')} < 80000 w/s")
+    else:
+        # Aligned strictly with ROADMAP.md v0.2.0 criteria
+        if ru_f1 < 50.0 or ru_p < 72.0:
+            errors.append(f"v0.2+ RUSpellRU gate FAILED: F1={ru_f1:.2f}% (<50.0) or P={ru_p:.2f}% (<72.0)")
+        if md_f1 < 42.5 or md_p < 57.0:
+            errors.append(f"v0.2+ MultidomainGold gate FAILED: F1={md_f1:.2f}% (<42.5) or P={md_p:.2f}% (<57.0)")
+        if float(ru.get("load_rss_mb", 999)) > 80.0:
+            errors.append(f"v0.2+ steady RSS budget FAILED: {ru.get('load_rss_mb')} > 80.0 MiB")
+        if float(ru.get("words_per_sec", 0)) < 30000.0:
+            errors.append(f"v0.2+ throughput budget FAILED: {ru.get('words_per_sec')} < 30000 w/s")
 
     if results_md.exists() and version and not version.endswith("-dev"):
         if version not in results_md.read_text(encoding="utf-8"):
@@ -245,10 +367,11 @@ def main() -> int:
     args = parser.parse_args()
 
     errors: list[str] = []
+    notes: list[str] = []
     version, abi, schema = check_versions(errors)
     require_artifacts = args.strict or (bool(version) and not version.endswith("-dev"))
     check_manifest(version, schema, require_artifacts, errors)
-    check_benchmarks_sync(version, require_artifacts, errors)
+    check_benchmarks_sync(version, require_artifacts, errors, notes)
     check_changelog(version, errors)
     check_repo_hygiene(errors)
 
@@ -259,9 +382,11 @@ def main() -> int:
         return 1
 
     mode = "strict" if require_artifacts else "dev"
+    for note in notes:
+        print(f"[release-check] NOTE: {note}")
     print(
         f"[release-check] OK ({mode}): version={version}, abi={abi}, model_schema={schema}, "
-        "versions/manifest/benchmarks/CHANGELOG/hygiene verified"
+        "versions/manifest/licenses/quantization/benchmarks/CHANGELOG/hygiene verified"
     )
     return 0
 

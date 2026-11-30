@@ -14,15 +14,17 @@ Design principles (Zero-Harm + strict license/data hygiene):
 Usage:
     .venv-bench/bin/python tools/build_model.py \
         --freq-tsv /path/to/written_freq.tsv \
-        --aux-freq-tsv benchmarks/data/symspell_ru_50k.txt \
         --modern-words-tsv /path/to/modern_ru_forms.tsv \
-        --max-unigrams 80000
+        --max-unigrams 65000 \
+        --model-version 2026.11.2
 """
 from __future__ import annotations
 
 import argparse
+import bisect
 import gzip
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -36,6 +38,32 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL_DIR = ROOT / "model"
 
 CYR_RE = re.compile(r"^[а-я]{2,32}$")
+
+# Explicit 64-step logarithmic quantization grid over [2, 10_000_000] (61 distinct discrete tiers).
+# Every published unigram frequency is mapped to its nearest log10 tier so raw corpus counts
+# are never exposed directly in the public model.
+QUANT_GRID_STEPS = 64
+QUANT_MIN_VALUE = 2
+QUANT_MAX_VALUE = 10_000_000
+QUANT_LEVELS: list[int] = sorted(
+    {
+        max(QUANT_MIN_VALUE, min(QUANT_MAX_VALUE, int(round(10.0 ** (7.0 * i / (QUANT_GRID_STEPS - 1))))))
+        for i in range(QUANT_GRID_STEPS)
+    }
+)
+
+
+def quantize_freq(raw: int) -> int:
+    """Snap a raw positive frequency onto the nearest discrete log10 quantization tier."""
+    if raw <= QUANT_LEVELS[0]:
+        return QUANT_LEVELS[0]
+    if raw >= QUANT_LEVELS[-1]:
+        return QUANT_LEVELS[-1]
+    idx = bisect.bisect_left(QUANT_LEVELS, raw)
+    lo, hi = QUANT_LEVELS[idx - 1], QUANT_LEVELS[idx]
+    if abs(math.log10(raw) - math.log10(lo)) <= abs(math.log10(hi) - math.log10(raw)):
+        return lo
+    return hi
 
 # Opposing sanity checks enforced on every build:
 # 1) Common real typos that MUST NEVER be protected as valid words.
@@ -230,7 +258,6 @@ def encode_front_coded(sorted_words: list[str]) -> bytes:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
-    parser.add_argument("--aux-freq-tsv", type=Path, default=None, help="Optional secondary open frequency TSV (capped blend)")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--min-valid-count", type=int, default=2, help="Min corpus frequency for unigram candidates")
@@ -246,11 +273,6 @@ def main() -> int:
     primary_raw = load_freq_file(args.freq_tsv)
     print(f"[build_model] Loaded primary raw frequencies: {len(primary_raw):,} tokens")
 
-    aux_raw: dict[str, int] = {}
-    if args.aux_freq_tsv and args.aux_freq_tsv.exists():
-        aux_raw = load_freq_file(args.aux_freq_tsv)
-        print(f"[build_model] Loaded auxiliary open frequencies: {len(aux_raw):,} tokens")
-
     modern_words: set[str] = set(BUILTIN_CLEAN_TECH_WORDS.keys())
     if args.modern_words_tsv and args.modern_words_tsv.exists():
         ext = load_word_set(args.modern_words_tsv)
@@ -260,45 +282,46 @@ def main() -> int:
     # Reject any known typo from every input layer upfront
     blacklist = set(MUST_NOT_BE_VALID)
 
-    # Filter primary + auxiliary strictly through clean OpenCorpora verification (or curated modern words)
+    # Filter strictly through clean OpenCorpora verification (or curated modern words)
     verified: dict[str, int] = {}
     rejected_non_oc = 0
 
-    all_candidates = set(primary_raw.keys()) | set(aux_raw.keys()) | modern_words
+    all_candidates = set(primary_raw.keys()) | modern_words
     for w in all_candidates:
         if w in blacklist:
             continue
         p_cnt = primary_raw.get(w, 0)
-        a_cnt = aux_raw.get(w, 0)
         in_modern = w in modern_words
 
         if not in_modern and w not in oc_clean:
             rejected_non_oc += 1
             continue
 
-        # Blend primary written frequency with a small conservative floor from auxiliary
-        # open colloquial frequencies (prevents news bias from dropping everyday words like "корова", "привет").
         blended = p_cnt
-        if a_cnt > 0:
-            aux_scaled = min(5000, max(1, a_cnt // 40))
-            blended = max(blended, aux_scaled) if p_cnt == 0 else p_cnt + min(aux_scaled, p_cnt + 200)
         if in_modern:
             blended = max(blended, BUILTIN_CLEAN_TECH_WORDS.get(w, 80))
 
         if blended >= args.min_valid_count or in_modern:
-            verified[w] = min(10_000_000, blended)
+            verified[w] = quantize_freq(min(QUANT_MAX_VALUE, blended))
 
     print(
         f"[build_model] Verified frequency-ranked forms: {len(verified):,} "
         f"(rejected unverified/OOV/typo tokens: {rejected_non_oc:,})"
     )
 
-    # Deterministic sort: freq DESC, word ASC
+    # Deterministic sort: quantized freq DESC, word ASC
     ranked = sorted(verified.items(), key=lambda kv: (-kv[1], kv[0]))
 
     # Layer 1: top-N unigrams for SymSpell candidate index
     unigrams = ranked[: args.max_unigrams]
     unigram_set = {w for w, _ in unigrams}
+
+    # Verify every emitted frequency strictly belongs to QUANT_LEVELS
+    allowed_set = set(QUANT_LEVELS)
+    bad_quant = [f for _, f in unigrams if f not in allowed_set]
+    if bad_quant:
+        print(f"[build_model] FAIL: non-quantized frequencies emitted: {bad_quant[:5]}", file=sys.stderr)
+        return 1
 
     # Layer 2: ALL clean canonical OpenCorpora forms + curated modern 2018-2026 forms + standard RU units/abbrevs
     valid_only_set = (oc_clean | modern_words | set(BUILTIN_CLEAN_ABBREVS)) - unigram_set - blacklist
@@ -332,10 +355,60 @@ def main() -> int:
     write_deterministic_gz(uni_path, "".join(f"{w}\t{freq}\n" for w, freq in unigrams).encode("utf-8"))
     write_deterministic_gz(val_path, encode_front_coded(valid_only))
 
+    import importlib.metadata
+
+    try:
+        dict_pkg_ver = importlib.metadata.version("pymorphy3-dicts-ru")
+    except Exception:
+        dict_pkg_ver = "2.4.417150.4580142"
+
     provenance = {
         "code_license": "MIT",
-        "dictionary_filter": "Full canonical OpenCorpora wordforms via pymorphy3-dicts-ru (CC-BY-SA, excluding Erro/Dist/Abbr tags) + curated modern 2018-2026 lexicon and CLDR 49 SI/IT units",
-        "frequency_source": "Aggregated anonymized written Russian word frequencies (no raw texts, no ASR transcripts) blended with open conversational frequency floor",
+        "model_data_license": "CC-BY-SA-3.0",
+        "model_data_license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+        "third_party_licenses_file": "THIRD_PARTY_LICENSES",
+        "file_licenses": {
+            "unigrams.tsv.gz": "CC-BY-SA-3.0",
+            "valid_words.fc.gz": "CC-BY-SA-3.0",
+        },
+        "upstream_sources": [
+            {
+                "name": "OpenCorpora via pymorphy3-dicts-ru",
+                "version": dict_pkg_ver,
+                "license": "CC-BY-SA-3.0",
+                "url": "https://opencorpora.org/",
+                "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
+                "transformations": "Extracted canonical lowercase Cyrillic wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries",
+            },
+            {
+                "name": "rulemma curated modern Russian 2018-2026 lexicon",
+                "version": "2026.11",
+                "license": "MIT",
+                "url": "https://github.com/DimaKorshikov/rulemma",
+                "transformations": "Added clean modern technical and everyday Russian inflected forms",
+            },
+            {
+                "name": "Unicode CLDR SI/IT unit names",
+                "version": "49",
+                "license": "Unicode-3.0",
+                "url": "https://www.unicode.org/license.txt",
+                "transformations": "Selected Russian SI/IT unit forms and standard abbreviations",
+            },
+            {
+                "name": "Aggregated anonymized written-Russian frequency counts",
+                "version": args.model_version,
+                "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
+                "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary and quantized onto 64-step log10 grid",
+            },
+        ],
+        "quantization": {
+            "method": "log10-grid-v1",
+            "grid_steps": QUANT_GRID_STEPS,
+            "unique_levels": len(QUANT_LEVELS),
+            "min_value": QUANT_LEVELS[0],
+            "max_value": QUANT_LEVELS[-1],
+            "levels": QUANT_LEVELS,
+        },
         "valid_words_encoding": "front-coded-v1 (gzip-9)",
         "anti_typo_check": f"verified 0/{len(MUST_NOT_BE_VALID)} forbidden typos present; {len(MUST_BE_VALID)}/{len(MUST_BE_VALID)} required valid forms present",
         "max_unigrams": args.max_unigrams,
