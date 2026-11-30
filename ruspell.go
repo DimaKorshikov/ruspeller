@@ -116,7 +116,9 @@ func LoadMemory(files map[string][]byte, opts ...Options) (*Engine, error) {
 		return nil, ErrEmptyModelSource
 	}
 	limits := activeLoadLimits
-	// Pre-validate payload sizes BEFORE NewMemoryFS copies any buffers!
+	maxTotalBytes := int64(limits.maxCompressedBytes) * 2
+	var totalBytes int64
+	// Pre-validate individual and cumulative payload sizes BEFORE NewMemoryFS copies any buffers!
 	for name, data := range files {
 		clean := path.Clean(name)
 		if clean == "manifest.json" {
@@ -125,6 +127,10 @@ func LoadMemory(files map[string][]byte, opts ...Options) (*Engine, error) {
 			}
 		} else if len(data) > limits.maxCompressedBytes {
 			return nil, fmt.Errorf("%w: file %q size %d > %d bytes", ErrModelLimitExceeded, name, len(data), limits.maxCompressedBytes)
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > maxTotalBytes {
+			return nil, fmt.Errorf("%w: cumulative LoadMemory payload %d > %d bytes", ErrModelLimitExceeded, totalBytes, maxTotalBytes)
 		}
 	}
 	return LoadFS(NewMemoryFS(files), opts...)
@@ -677,8 +683,10 @@ func isAllDigits(s string) bool {
 }
 
 func parseSemVerStrict(v string) (int, int, int, []string, error) {
-	s := strings.TrimSpace(v)
-	s = strings.TrimPrefix(s, "v")
+	s := v
+	if s == "" || strings.TrimSpace(s) != s {
+		return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: unexpected whitespace", v)
+	}
 	if coreAndPre, build, hasPlus := strings.Cut(s, "+"); hasPlus {
 		if build == "" {
 			return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: empty build metadata", v)
@@ -743,15 +751,17 @@ func compareSemVerPrerelease(a, b []string) int {
 		aNum := isAllDigits(a[i])
 		bNum := isAllDigits(b[i])
 		if aNum && bNum {
-			av, _ := strconv.Atoi(a[i])
-			bv, _ := strconv.Atoi(b[i])
-			if av < bv {
-				return -1
-			}
-			if av > bv {
+			// Overflow-safe comparison of arbitrary-length non-negative integers without leading zeros
+			if len(a[i]) != len(b[i]) {
+				if len(a[i]) < len(b[i]) {
+					return -1
+				}
 				return 1
 			}
-			continue
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
 		}
 		if aNum != bNum {
 			// SemVer 2.0: numeric identifiers always have lower precedence than non-numeric

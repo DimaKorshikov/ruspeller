@@ -649,12 +649,29 @@ func TestModelResourceBudgetsAndDoSGuards(t *testing.T) {
 	if c := WeightedEditCost(long100A, long100B); c < costGenericSub-0.01 || c > costGenericSub+0.01 {
 		t.Errorf("WeightedEditCost(100-rune 1-sub) = %v, want %v", c, costGenericSub)
 	}
+	// Oversized string (> 256 runes) vs empty string must match documented max(na,nb)*costGenericSub bound
+	over257 := strings.Repeat("а", 257)
+	wantBound := 257.0 * costGenericSub
+	if c := WeightedEditCost(over257, ""); c < wantBound-0.01 || c > wantBound+0.01 {
+		t.Errorf("WeightedEditCost(257, empty) = %v, want %v", c, wantBound)
+	}
 	// Oversized strings (> 256 runes) use O(1) bounded linear fallback without hanging
 	hugeA := strings.Repeat("а", 2000)
 	hugeB := strings.Repeat("б", 2000)
-	if c := WeightedEditCost(hugeA, hugeB); c <= 0 {
-		t.Errorf("expected positive fallback cost for huge strings, got %v", c)
+	if c := WeightedEditCost(hugeA, hugeB); c < 2000.0*costGenericSub-0.01 {
+		t.Errorf("expected bounded linear cost for huge strings, got %v", c)
 	}
+	// Cumulative LoadMemory size cap rejects many medium files before copying
+	activeLoadLimits = orig
+	activeLoadLimits.maxCompressedBytes = 32
+	if _, err := LoadMemory(map[string][]byte{
+		"a.tsv": bytes.Repeat([]byte("a"), 30),
+		"b.tsv": bytes.Repeat([]byte("b"), 30),
+		"c.tsv": bytes.Repeat([]byte("c"), 30),
+	}); !errors.Is(err, ErrModelLimitExceeded) {
+		t.Errorf("expected ErrModelLimitExceeded for cumulative LoadMemory size, got %v", err)
+	}
+	activeLoadLimits = orig
 	eng := NewWithUnigrams(map[string]uint32{"телефон": 1000}, nil)
 	if got := eng.Fix(hugeA); got != hugeA {
 		t.Errorf("expected oversized token to remain unchanged")
@@ -684,12 +701,15 @@ func TestStrictManifestImmutabilityAndAtomicVersionSwap(t *testing.T) {
 			t.Errorf("expected error for engine_min_version=%q", badVer)
 		}
 	}
-	// SemVer 2.0 numeric prerelease ordering: alpha.10 > alpha.2
+	// SemVer 2.0 numeric prerelease ordering: alpha.10 > alpha.2 and arbitrary-length numbers without overflow
 	if ok, err := engineSatisfiesMinVersion("0.1.1-alpha.10", "0.1.1-alpha.2"); err != nil || !ok {
 		t.Errorf("expected 0.1.1-alpha.10 >= 0.1.1-alpha.2, got ok=%v err=%v", ok, err)
 	}
 	if ok, err := engineSatisfiesMinVersion("0.1.1-alpha.2", "0.1.1-alpha.10"); err != nil || ok {
 		t.Errorf("expected 0.1.1-alpha.2 < 0.1.1-alpha.10, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := engineSatisfiesMinVersion("0.1.1-alpha.99999999999999999999999998", "0.1.1-alpha.99999999999999999999999999"); err != nil || ok {
+		t.Errorf("expected huge numeric prerelease ...98 < ...99, got ok=%v err=%v", ok, err)
 	}
 
 	// Non-Cyrillic unigram rejected so Manifest().Counts never disagrees with Stats().Unigrams

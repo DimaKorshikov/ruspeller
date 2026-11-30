@@ -168,6 +168,10 @@ func buildUnigramModelWithValidSetChecked(unigrams map[string]uint32, validSet *
 			bh.last = id
 			counts[h] = bh
 			totalPostings++
+			if limits.maxDeleteIndexBytes > 0 && (uint64(len(counts))*24+uint64(totalPostings)*4) > uint64(limits.maxDeleteIndexBytes) {
+				return nil, fmt.Errorf("%w: SymSpell delete index first-pass exceeds limit (%d bytes)",
+					ErrModelLimitExceeded, limits.maxDeleteIndexBytes)
+			}
 		}
 	}
 

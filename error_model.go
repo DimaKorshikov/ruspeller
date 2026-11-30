@@ -123,8 +123,9 @@ const maxWeightedEditRunes = 256
 // and adjacent transpositions.
 //
 // For inputs up to 256 runes, the exact OSA cost is computed. If either input exceeds
-// 256 runes (or 1024 UTF-8 bytes), WeightedEditCost returns a linear upper bound
-// max(len(a), len(b)) * costInsert in O(1) extra memory to guard against quadratic DoS.
+// 256 runes (or 1024 UTF-8 bytes), WeightedEditCost returns a deterministic linear upper
+// bound max(runeLen(a), runeLen(b)) * costGenericSub (1.2 per rune) in O(1) extra memory
+// to guard against quadratic DoS.
 func WeightedEditCost(a, b string) float64 {
 	if a == b {
 		return 0
@@ -134,24 +135,24 @@ func WeightedEditCost(a, b string) float64 {
 		na := utf8.RuneCountInString(a)
 		nb := utf8.RuneCountInString(b)
 		if na > nb {
-			return float64(na) * costInsert
+			return float64(na) * costGenericSub
 		}
-		return float64(nb) * costInsert
+		return float64(nb) * costGenericSub
 	}
 	ra := []rune(a)
 	rb := []rune(b)
 	na, nb := len(ra), len(rb)
+	if na > maxWeightedEditRunes || nb > maxWeightedEditRunes {
+		if na > nb {
+			return float64(na) * costGenericSub
+		}
+		return float64(nb) * costGenericSub
+	}
 	if na == 0 {
 		return float64(nb) * costInsert
 	}
 	if nb == 0 {
 		return float64(na) * costDelete
-	}
-	if na > maxWeightedEditRunes || nb > maxWeightedEditRunes {
-		if na > nb {
-			return float64(na) * costInsert
-		}
-		return float64(nb) * costInsert
 	}
 
 	// Fast stack-friendly DP buffer for typical word lengths (<= 32 runes)

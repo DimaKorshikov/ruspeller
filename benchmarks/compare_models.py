@@ -618,6 +618,11 @@ def render_results_md(report: dict) -> str:
     ov = report["dataset_overlap"]
     layout = report["layout_benchmark"]
     fix_clean = report.get("fix_clean_benchmark", {})
+    train_overlap_str = (
+        f"в `RUSpellRU` найдено **`{ov['ruspellru_train_test_overlap']}`** совпадение с `train` и `{ov.get('ruspellru_unique_pairs', 2008)}` уникальных пар из `{ov.get('ruspellru_total', 2008)}` (очищенный срез приведён отдельно ниже)"
+        if ov.get("ruspellru_train_test_overlap") is not None
+        else "пересечение `RUSpellRU` с `train` не проверялось (файл `ruspellru_train.json` отсутствует)"
+    )
     lines = [
         f"# Результаты бенчмарка `ruspell {env['ruspell_version']}`",
         "",
@@ -626,7 +631,7 @@ def render_results_md(report: dict) -> str:
         "",
         "## 1. Сводная таблица (единый пословный оценщик v2.0, изолированные подпроцессы)",
         "",
-        f"Методика: пословная оценка `Precision / Recall / F1` (регистр и `ё→е` свёрнуты, пунктуация не штрафуется, соседние 1-к-1 замены оцениваются независимо), с раздельным учётом **`Broken Rate`** (доля испорченных изначально чистых исходных слов, строго в `0..100%`), **`extra_insertions`** (лишние вставки вне ошибок) и `wrong_fix` (неверная замена на опечатке). Проверено пересечение наборов: **`{ov['ruspellgold_in_multidomain']}/{ov['ruspellgold_total']}` (`{ov['overlap_pct']:.1f}%`)** пар `RuSpellGold` входят в `MultidomainGold` (не усредняются); в `RUSpellRU` найдено **`{ov.get('ruspellru_train_test_overlap', 0)}`** совпадение с `train` и `{ov.get('ruspellru_unique_pairs', 2008)}` уникальных пар из `{ov.get('ruspellru_total', 2008)}` (очищенный срез приведён отдельно ниже).",
+        f"Методика: пословная оценка `Precision / Recall / F1` (регистр и `ё→е` свёрнуты, пунктуация не штрафуется, соседние 1-к-1 замены оцениваются независимо), с раздельным учётом **`Broken Rate`** (доля испорченных изначально чистых исходных слов, строго в `0..100%`), **`extra_insertions`** (лишние вставки вне ошибок) и `wrong_fix` (неверная замена на опечатке). Проверено пересечение наборов: **`{ov['ruspellgold_in_multidomain']}/{ov['ruspellgold_total']}` (`{ov['overlap_pct']:.1f}%`)** пар `RuSpellGold` входят в `MultidomainGold` (не усредняются); {train_overlap_str}.",
         "",
         "| Движок | `RUSpellRU` P / R / **F1** | `RUSpellRU` Broken | `MultidomainGold` P / R / **F1** | `Multidomain` Broken | `RuSpellGold` *(подмножество)* F1 | Старт | Пик RSS | Скорость (`слов/с`) |",
         "|---|---|---:|---|---:|---:|---:|---:|---:|",
@@ -780,8 +785,8 @@ def main() -> int:
         "overlap_pct": round(100.0 * rg_in_md / len(ruspellgold), 2),
         "ruspellru_total": len(ruspellru),
         "ruspellru_unique_pairs": len({(r["source"], r["correction"]) for r in ruspellru}),
-        "ruspellru_train_test_overlap": ru_train_overlap,
-        "ruspellru_clean_dedup_count": len(ru_dedup_indices),
+        "ruspellru_train_test_overlap": ru_train_overlap if has_train else None,
+        "ruspellru_clean_dedup_count": len(ru_dedup_indices) if has_train else None,
     }
     print(
         f"[bench] Overlap check: RuSpellGold⊂Multidomain = {rg_in_md}/{len(ruspellgold)} ({overlap_info['overlap_pct']}%), "

@@ -490,11 +490,14 @@ func buildValidSetFromWords(words []string) *compactValidSet {
 
 // streamWordHashes decodes plain TSV or front-coded-v1 (optionally gzipped) word lists
 // with zero per-word heap allocations, enforcing UTF-8 validity, prefix/length bounds,
-// and resource budgets before invoking fn(hash64) for every entry.
-func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits modelLoadLimits, fn func(h uint64)) (int, error) {
+// and resource budgets before invoking fn(hash64, wordBytes) for every entry.
+// Also reports whether the decoded normalized word stream is strictly ascending in UTF-8
+// byte order (which mathematically guarantees 100% uniqueness without any hash collisions
+// and with zero extra memory).
+func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits modelLoadLimits, fn func(h uint64, wordBytes []byte)) (int, bool, error) {
 	r, closer, err := limitedDecompressReader(data, limits)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	defer closer()
 
@@ -509,6 +512,9 @@ func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits 
 	var candBytesBuf [maxModelWordBytes + 8]byte
 	var candOff [maxModelWordRunes + 2]uint16
 	var normBuf [maxModelWordBytes + 8]byte
+	var lastOrderBuf [maxModelWordBytes + 8]byte
+	lastOrderLen := 0
+	strictlySorted := true
 	count := 0
 	lineNo := 0
 
@@ -532,7 +538,7 @@ func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits 
 		firstLine = false
 
 		if !utf8.Valid(line) {
-			return 0, fmt.Errorf("ruspell: line %d contains invalid UTF-8", lineNo)
+			return 0, false, fmt.Errorf("ruspell: line %d contains invalid UTF-8", lineNo)
 		}
 
 		var wordBytes []byte
@@ -542,22 +548,22 @@ func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits 
 			for i < len(line) && line[i] >= '0' && line[i] <= '9' {
 				pLen = pLen*10 + int(line[i]-'0')
 				if pLen > maxModelWordRunes {
-					return 0, fmt.Errorf("ruspell: line %d front-coded prefix %d exceeds max %d", lineNo, pLen, maxModelWordRunes)
+					return 0, false, fmt.Errorf("ruspell: line %d front-coded prefix %d exceeds max %d", lineNo, pLen, maxModelWordRunes)
 				}
 				i++
 			}
 			if i == 0 {
-				return 0, fmt.Errorf("ruspell: line %d missing front-coded prefix length", lineNo)
+				return 0, false, fmt.Errorf("ruspell: line %d missing front-coded prefix length", lineNo)
 			}
 			if pLen > prevRuneLen {
-				return 0, fmt.Errorf("ruspell: line %d front-coded prefix %d exceeds previous word length %d", lineNo, pLen, prevRuneLen)
+				return 0, false, fmt.Errorf("ruspell: line %d front-coded prefix %d exceeds previous word length %d", lineNo, pLen, prevRuneLen)
 			}
 			if pLen >= len(runeOff) {
-				return 0, fmt.Errorf("ruspell: line %d front-coded prefix %d out of range", lineNo, pLen)
+				return 0, false, fmt.Errorf("ruspell: line %d front-coded prefix %d out of range", lineNo, pLen)
 			}
 			bytePos := int(runeOff[pLen])
 			if bytePos > len(prevBytes) {
-				return 0, fmt.Errorf("ruspell: line %d corrupt front-coded offset", lineNo)
+				return 0, false, fmt.Errorf("ruspell: line %d corrupt front-coded offset", lineNo)
 			}
 
 			// Decode into candidate buffer BEFORE mutating prevBytes / runeOff state
@@ -569,13 +575,13 @@ func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits 
 				b0 := suffix[j]
 				if b0 < 0x80 {
 					if len(candBytes)+1 > maxModelWordBytes || candRuneLen+1 > maxModelWordRunes {
-						return 0, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
+						return 0, false, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
 					}
 					candBytes = append(candBytes, b0)
 					j++
 				} else if (b0 == 0xd0 || b0 == 0xd1) && j+1 < len(suffix) {
 					if len(candBytes)+2 > maxModelWordBytes || candRuneLen+1 > maxModelWordRunes {
-						return 0, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
+						return 0, false, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
 					}
 					b1 := suffix[j+1]
 					if b0 == 0xd1 && b1 == 0x91 { // 'ё' -> 'е' (0xd0 0xb5)
@@ -587,27 +593,27 @@ func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits 
 				} else {
 					ru, sz := utf8.DecodeRune(suffix[j:])
 					if ru == utf8.RuneError && sz == 1 {
-						return 0, fmt.Errorf("ruspell: line %d invalid UTF-8 rune", lineNo)
+						return 0, false, fmt.Errorf("ruspell: line %d invalid UTF-8 rune", lineNo)
 					}
 					if ru == 'ё' || ru == 'Ё' {
 						ru = 'е'
 					}
 					need := utf8.RuneLen(ru)
 					if len(candBytes)+need > maxModelWordBytes || candRuneLen+1 > maxModelWordRunes {
-						return 0, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
+						return 0, false, fmt.Errorf("ruspell: line %d decoded word exceeds %d bytes/runes", lineNo, maxModelWordBytes)
 					}
 					candBytes = utf8.AppendRune(candBytes, ru)
 					j += sz
 				}
 				candRuneLen++
 				if len(candBytes) > math.MaxUint16 {
-					return 0, fmt.Errorf("ruspell: line %d decoded word offset overflow", lineNo)
+					return 0, false, fmt.Errorf("ruspell: line %d decoded word offset overflow", lineNo)
 				}
 				candOff[candRuneLen] = uint16(len(candBytes))
 			}
 
 			if len(candBytes) == 0 {
-				return 0, fmt.Errorf("ruspell: line %d decoded empty front-coded word", lineNo)
+				return 0, false, fmt.Errorf("ruspell: line %d decoded empty front-coded word", lineNo)
 			}
 
 			// Commit validated state to prevBytes / runeOff
@@ -639,39 +645,54 @@ func streamWordHashes(data []byte, forceFrontCoded bool, maxEntries int, limits 
 					continue
 				}
 				if len(s) > maxModelWordBytes {
-					return 0, fmt.Errorf("ruspell: line %d word length %d exceeds max %d", lineNo, len(s), maxModelWordBytes)
+					return 0, false, fmt.Errorf("ruspell: line %d word length %d exceeds max %d", lineNo, len(s), maxModelWordBytes)
 				}
 				wordBytes = append(normBuf[:0], s...)
 			} else {
 				if len(col0) > maxModelWordBytes {
-					return 0, fmt.Errorf("ruspell: line %d word length %d exceeds max %d", lineNo, len(col0), maxModelWordBytes)
+					return 0, false, fmt.Errorf("ruspell: line %d word length %d exceeds max %d", lineNo, len(col0), maxModelWordBytes)
 				}
 				wordBytes = col0
 			}
 		}
 
 		if maxEntries > 0 && count >= maxEntries {
-			return 0, fmt.Errorf("%w: valid_words entry count exceeds limit %d", ErrModelLimitExceeded, maxEntries)
+			return 0, false, fmt.Errorf("%w: valid_words entry count exceeds limit %d", ErrModelLimitExceeded, maxEntries)
 		}
-		fn(hashBytes(wordBytes))
+		if strictlySorted && count > 0 {
+			if bytes.Compare(wordBytes, lastOrderBuf[:lastOrderLen]) <= 0 {
+				strictlySorted = false
+			}
+		}
+		if strictlySorted {
+			lastOrderLen = copy(lastOrderBuf[:], wordBytes)
+		}
+		fn(hashBytes(wordBytes), wordBytes)
 		count++
 	}
 	if err := sc.Err(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	return count, nil
+	return count, strictlySorted, nil
 }
 
 // parseValidSetFromBytes constructs a pointer-free 48-bit compactValidSet directly
 // from plain or gzipped TSV / front-coded-v1 data in two streaming passes (zero word-string heap bloat).
-// Returns (validSet, rawEntryCount, uniqueEntryCount, err).
+// Returns (validSet, rawEntryCount, exactUniqueCount, err).
+//
+// Exact uniqueness is determined independently of the 48-bit search index:
+//   - If the normalized word stream is strictly ascending in UTF-8 byte order (as in the canonical
+//     front-coded-v1 model), every entry is mathematically distinct with zero extra RAM and zero
+//     48-bit birthday-paradox false rejections.
+//   - If the stream is unsorted (e.g. ad-hoc TSV), exact uniqueness is counted via normalized string
+//     deduplication bounded by maxArenaBytes.
 func parseValidSetFromBytes(data []byte, filename string, maxEntries int, limits modelLoadLimits) (*compactValidSet, int, int, error) {
 	if maxEntries <= 0 || maxEntries > limits.maxValidWordEntries {
 		maxEntries = limits.maxValidWordEntries
 	}
 	forceFC := strings.HasSuffix(filename, ".fc") || strings.HasSuffix(filename, ".fc.gz")
 	var counts [65536]uint32
-	total, err := streamWordHashes(data, forceFC, maxEntries, limits, func(h uint64) {
+	total, strictlySorted, err := streamWordHashes(data, forceFC, maxEntries, limits, func(h uint64, _ []byte) {
 		counts[h>>48]++
 	})
 	if err != nil {
@@ -698,18 +719,44 @@ func parseValidSetFromBytes(data []byte, filename string, maxEntries int, limits
 	var cursor [65536]uint32
 	copy(cursor[:], v.offsets[:65536])
 
-	pass2Total, err := streamWordHashes(data, forceFC, maxEntries, limits, func(h uint64) {
+	// If not strictly sorted, track exact unique normalized words in pass 2 (bounded by maxArenaBytes).
+	var exactSeen map[string]struct{}
+	exactSeenBytes := 0
+	var exactLimitErr error
+	if !strictlySorted {
+		exactSeen = make(map[string]struct{}, min(total, 65536))
+	}
+
+	pass2Total, _, err := streamWordHashes(data, forceFC, maxEntries, limits, func(h uint64, wb []byte) {
 		b := h >> 48
 		v.suffixes[cursor[b]] = uint32(h)
 		cursor[b]++
+		if exactSeen != nil && exactLimitErr == nil {
+			if _, ok := exactSeen[string(wb)]; !ok {
+				exactSeenBytes += len(wb)
+				if limits.maxArenaBytes > 0 && exactSeenBytes > limits.maxArenaBytes {
+					exactLimitErr = fmt.Errorf("%w: unsorted valid_words deduplication exceeds arena limit %d", ErrModelLimitExceeded, limits.maxArenaBytes)
+					return
+				}
+				exactSeen[string(wb)] = struct{}{}
+			}
+		}
 	})
 	if err != nil {
 		return nil, 0, 0, err
+	}
+	if exactLimitErr != nil {
+		return nil, 0, 0, exactLimitErr
 	}
 	if pass2Total != total {
 		return nil, 0, 0, fmt.Errorf("ruspell: inconsistent valid_words pass counts (%d vs %d)", total, pass2Total)
 	}
 
-	uniqueCnt := sortAndDedupValidBuckets(v)
-	return v, total, uniqueCnt, nil
+	sortAndDedupValidBuckets(v)
+	exactUnique := total
+	if exactSeen != nil {
+		exactUnique = len(exactSeen)
+	}
+	v.count = exactUnique
+	return v, total, exactUnique, nil
 }
