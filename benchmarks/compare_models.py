@@ -702,14 +702,15 @@ def render_results_md(report: dict) -> str:
         r2 = m["multidomain"]
         r3 = m["ruspellgold_subset"]
         r1_s = f"{r1['precision']:.1f} / {r1['recall']:.1f} / **{r1['f1']:.1f}**"
+        r1_b_exact = (100.0 * r1["broken_clean"] / r1["clean_words"]) if r1["clean_words"] else 0.0
         r2_s = f"{r2['precision']:.1f} / {r2['recall']:.1f} / **{r2['f1']:.1f}**" if r2 else "—"
-        r2_b = f"{r2['broken_rate_pct']:.2f}%" if r2 else "—"
+        r2_b = f"{(100.0 * r2['broken_clean'] / r2['clean_words']):.2f}%" if (r2 and r2["clean_words"]) else "—"
         r3_f1 = f"**{r3['f1']:.1f}**" if r3 else "—"
         sp_s = "—" if m.get("key") == "noop" else fmt_int(m["words_per_sec"])
         if m.get("speed_sample_sentences"):
             sp_s += f" *(на {m['speed_sample_sentences']} стр.)*"
         lines.append(
-            f"| {m['model']} | {r1_s} | {r1['broken_rate_pct']:.2f}% | {r2_s} | {r2_b} | {r3_f1} | "
+            f"| {m['model']} | {r1_s} | {r1_b_exact:.2f}% | {r2_s} | {r2_b} | {r3_f1} | "
             f"{m['load_ms']:.0f} мс | {m['peak_rss_mb']:.1f} МБ | {sp_s} |"
         )
 

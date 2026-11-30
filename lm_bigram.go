@@ -684,18 +684,17 @@ func (m *unigramModel) suggestRealWordContext(word, prevCtx, nextCtx string, opt
 			if maxBF < minBigram {
 				continue
 			}
-			// Zero-Harm evidence rule for real-word edits:
-			// A bare preposition ("в", "на", "с", ...) alone can create false positives like
-			// "В соре нашли старую монету" -> "В ссоре...". In ProfileSafe require one of:
-			//   (a) numeric unit context ("60 ват" -> "60 ватт"),
-			//   (b) bilateral bigram evidence (both left and right neighbors confirm the candidate), or
-			//   (c) strong non-function-word bigram evidence (>= 120).
+			// Zero-Harm evidence rule for real-word edits in ProfileSafe:
+			// Unilateral bigrams (even with high counts like "сумма для", "сумму около",
+			// "что технологии") can overwrite valid words ("сума для хлеба", "технологи придут").
+			// Therefore ProfileSafe allows overwriting a valid Layer-2 word ONLY on:
+			//   (a) numeric unit context ("60 ват" -> "60 ватт"), or
+			//   (b) bilateral bigram confirmation (both left AND right neighbors confirm the candidate
+			//       while the original word has 0 bigram frequency on both sides).
 			if opts.Profile == ProfileSafe {
 				numericUnit := prevCtx == bigramNumToken && leftBF >= minBigram
 				bilateral := leftBF >= 30 && rightBF >= 30
-				strongContentLeft := leftBF >= 120 && !isAmbiguousRealWordContextWord(prevCtx)
-				strongContentRight := rightBF >= 120 && !isAmbiguousRealWordContextWord(nextCtx)
-				if !numericUnit && !bilateral && !strongContentLeft && !strongContentRight {
+				if !numericUnit && !bilateral {
 					continue
 				}
 			}
@@ -718,16 +717,6 @@ func (m *unigramModel) suggestRealWordContext(word, prevCtx, nextCtx string, opt
 		return nil, 0
 	}
 	return []Candidate{bestCand}, 0.88
-}
-
-// isAmbiguousRealWordContextWord reports high-frequency Russian prepositions/conjunctions
-// that alone are too generic to justify overwriting a valid Layer-2 dictionary word in ProfileSafe.
-func isAmbiguousRealWordContextWord(w string) bool {
-	switch w {
-	case "", "в", "во", "с", "со", "к", "о", "об", "у", "и", "а", "но", "на", "по", "за", "из", "от", "до", "под", "над", "при", "про", "без", "не", "ни":
-		return true
-	}
-	return false
 }
 
 // isDoubleLetterConfusion returns true when a and b differ strictly by doubling/undoubling

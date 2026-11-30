@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -102,14 +103,17 @@ func readLineLimited(br *bufio.Reader, maxBytes int) (string, bool, error) {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxLineBytes
 	}
-	// Allow up to maxBytes + 2 raw bytes before stripping CRLF so a maxBytes-length line
-	// ending in "\r\n" across a 64 KiB ReadSlice boundary is handled accurately.
-	hardRawCap := maxBytes + 2
+	// Allow up to maxBytes + 2 raw bytes before stripping CRLF (without int overflow)
+	// so a maxBytes-length line ending in "\r\n" across a 64 KiB ReadSlice boundary works.
+	hardRawCap := math.MaxInt
+	if maxBytes <= math.MaxInt-2 {
+		hardRawCap = maxBytes + 2
+	}
 	var buf []byte
 	hadLF := false
 	for {
 		frag, err := br.ReadSlice('\n')
-		if len(buf)+len(frag) > hardRawCap {
+		if len(frag) > hardRawCap-len(buf) {
 			return "", false, fmt.Errorf("%w (%d bytes)", errLineTooLong, maxBytes)
 		}
 		buf = append(buf, frag...)
@@ -625,6 +629,9 @@ func runTSV(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if writeErr != nil {
 		// Do NOT block indefinitely on readerWG.Wait() when stdout already broke while an
 		// external stdin (e.g. an open pipe) is still waiting for the next line.
+		// In CLI mode we own os.Stdin and close it before os.Exit(1); for an injected
+		// io.Reader in in-process callers/tests, the caller owns closing the reader to
+		// unblock the background reader goroutine.
 		if stdin == os.Stdin {
 			_ = os.Stdin.Close()
 		}

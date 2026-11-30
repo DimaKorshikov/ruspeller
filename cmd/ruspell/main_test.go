@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,14 +264,16 @@ func TestCLITSVBrokenPipeWithOpenPipeDoesNotHang(t *testing.T) {
 
 	// Feed >64 KiB so bufio.Writer flushes and hits failingWriter, then keep pw OPEN
 	// so reader goroutine blocks waiting for the next line!
+	writerDone := make(chan struct{})
 	go func() {
+		defer close(writerDone)
 		line := "0001\tкупитьтелефон и вообщем незнаю про лампа 60 ват\n"
 		for i := 0; i < 1500; i++ {
 			if _, err := io.WriteString(pw, line); err != nil {
 				return
 			}
 		}
-		// Intentionally keep pw open until test finishes!
+		// Intentionally keep pw open until run() returns!
 	}()
 
 	fw := &failingWriter{failAfter: 16}
@@ -287,6 +290,14 @@ func TestCLITSVBrokenPipeWithOpenPipeDoesNotHang(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("runTSV hung on open stdin pipe after stdout broken pipe")
+	}
+	// Caller owns the injected pipe: closing it unblocks both reader and writer goroutines cleanly.
+	_ = pr.Close()
+	_ = pw.Close()
+	select {
+	case <-writerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pipe writer goroutine did not exit after closing pipe")
 	}
 }
 
@@ -319,5 +330,12 @@ func TestReadLineLimitedCRLFAndEOFBoundaries(t *testing.T) {
 	brCROver := bufio.NewReaderSize(strings.NewReader("abcde\r"), 64)
 	if _, _, err := readLineLimited(brCROver, 5); !errors.Is(err, errLineTooLong) {
 		t.Fatalf("expected errLineTooLong for 5+CR at EOF with limit 5, got %v", err)
+	}
+
+	// 4. math.MaxInt limit MUST NOT overflow (maxBytes + 2) and must read short lines cleanly!
+	brMax := bufio.NewReaderSize(strings.NewReader("x\n"), 64)
+	gotMax, ok, err := readLineLimited(brMax, math.MaxInt)
+	if err != nil || !ok || gotMax != "x" {
+		t.Fatalf("math.MaxInt limit failed on 1-byte line: got=%q ok=%v err=%v", gotMax, ok, err)
 	}
 }

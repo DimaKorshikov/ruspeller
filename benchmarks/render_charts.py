@@ -269,7 +269,7 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
             [
                 ("Индекс удалений", f"{uni_k}k униграмм · Bloom O(1)"),
                 ("Биграммы 48-bit", f"{bi_k}k пар · 2.75 МБ RAM"),
-                ("Контекст и CLI", "60 ват → ватт · tsv -w N"),
+                ("Контекст и CLI", "60 ват → ватт · --workers N"),
             ],
         ),
     ]

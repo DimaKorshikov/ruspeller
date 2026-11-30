@@ -5,6 +5,7 @@ import argparse
 import gzip
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -23,12 +24,70 @@ KNOWN_MODEL_FILES = [
     ("overrides", ("overrides.tsv.gz", "overrides.tsv")),
 ]
 
+_SEMVER_IDENT_RE = re.compile(r"^[0-9A-Za-z-]+$")
 
-def _semver_tuple(v: str) -> tuple[int, int, int]:
-    parts = v.strip().split("-", 1)[0].split(".")
+
+def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
+    """Strict SemVer 2.0.0 parser matching Go parseSemVerStrict in ruspell.go."""
+    if not isinstance(v, str) or not v or v.strip() != v:
+        raise ValueError(f"invalid semver {v!r}: empty or unexpected whitespace")
+    s = v
+    if "+" in s:
+        s, build = s.split("+", 1)
+        if not build:
+            raise ValueError(f"invalid semver {v!r}: empty build metadata")
+        for ident in build.split("."):
+            if not ident or not _SEMVER_IDENT_RE.match(ident):
+                raise ValueError(f"invalid semver {v!r}: bad build metadata {ident!r}")
+    pre_parts: tuple[str, ...] = ()
+    if "-" in s:
+        s, pre = s.split("-", 1)
+        if not pre:
+            raise ValueError(f"invalid semver {v!r}: empty prerelease")
+        raw_pre = pre.split(".")
+        for ident in raw_pre:
+            if not ident or not _SEMVER_IDENT_RE.match(ident):
+                raise ValueError(f"invalid semver {v!r}: bad prerelease {ident!r}")
+            if ident.isdigit() and len(ident) > 1 and ident[0] == "0":
+                raise ValueError(f"invalid semver {v!r}: numeric prerelease leading zero {ident!r}")
+        pre_parts = tuple(raw_pre)
+    parts = s.split(".")
     if len(parts) != 3:
-        raise ValueError(f"invalid semver: {v!r}")
-    return int(parts[0]), int(parts[1]), int(parts[2])
+        raise ValueError(f"invalid semver {v!r}: expected MAJOR.MINOR.PATCH")
+    nums: list[int] = []
+    for p in parts:
+        if not p or not p.isdigit():
+            raise ValueError(f"invalid semver {v!r}: non-numeric core component {p!r}")
+        if len(p) > 1 and p[0] == "0":
+            raise ValueError(f"invalid semver {v!r}: leading zero in {p!r}")
+        nums.append(int(p))
+    return nums[0], nums[1], nums[2], pre_parts
+
+
+def compare_semver(a: str, b: str) -> int:
+    """SemVer 2.0.0 comparison matching Go engineSatisfiesMinVersion (-1, 0, +1)."""
+    amaj, amin, apat, apre = parse_semver_strict(a)
+    bmaj, bmin, bpat, bpre = parse_semver_strict(b)
+    if (amaj, amin, apat) != (bmaj, bmin, bpat):
+        return -1 if (amaj, amin, apat) < (bmaj, bmin, bpat) else 1
+    if not apre and not bpre:
+        return 0
+    if not apre:
+        return 1
+    if not bpre:
+        return -1
+    for ai, bi in zip(apre, bpre):
+        if ai == bi:
+            continue
+        a_num, b_num = ai.isdigit(), bi.isdigit()
+        if a_num and b_num:
+            return -1 if int(ai) < int(bi) else 1
+        if a_num != b_num:
+            return -1 if a_num else 1
+        return -1 if ai < bi else 1
+    if len(apre) != len(bpre):
+        return -1 if len(apre) < len(bpre) else 1
+    return 0
 
 
 def required_engine_min_version(files: dict[str, str]) -> str:
@@ -78,6 +137,13 @@ def build_manifest(
     if "unigrams" not in files:
         raise FileNotFoundError(f"Missing required unigrams.tsv.gz in {model_dir}")
 
+    min_needed = required_engine_min_version(files)
+    if compare_semver(engine_min_version, min_needed) < 0:
+        raise ValueError(
+            f"engine_min_version={engine_min_version!r} is lower than required {min_needed!r} "
+            f"for files {sorted(files)}"
+        )
+
     manifest: dict = {
         "schema_version": SCHEMA_VERSION,
         "model_version": model_version,
@@ -124,31 +190,38 @@ def main() -> int:
         resolved_engine_min = args.engine_min_version
     elif isinstance(existing_data, dict) and existing_data.get("engine_min_version"):
         cur_min = str(existing_data["engine_min_version"])
-        resolved_engine_min = cur_min if _semver_tuple(cur_min) >= _semver_tuple(min_needed) else min_needed
+        try:
+            resolved_engine_min = cur_min if compare_semver(cur_min, min_needed) >= 0 else min_needed
+        except ValueError:
+            resolved_engine_min = min_needed
     else:
         resolved_engine_min = min_needed
 
-    manifest = build_manifest(
-        args.model_dir,
-        model_version=resolved_model_ver,
-        engine_min_version=resolved_engine_min,
-        provenance=existing_prov,
-    )
-
     if not args.check:
         try:
-            if _semver_tuple(resolved_engine_min) < _semver_tuple(min_needed):
-                print(
-                    f"[manifest] FAIL: engine_min_version={resolved_engine_min!r} is lower than required {min_needed!r} for files {sorted(manifest['files'])}",
-                    file=sys.stderr,
-                )
-                return 1
+            manifest = build_manifest(
+                args.model_dir,
+                model_version=resolved_model_ver,
+                engine_min_version=resolved_engine_min,
+                provenance=existing_prov,
+            )
         except ValueError as exc:
-            print(f"[manifest] FAIL: invalid engine_min_version: {exc}", file=sys.stderr)
+            print(f"[manifest] FAIL: {exc}", file=sys.stderr)
             return 1
         out_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"[manifest] Wrote {out_path}: {json.dumps(manifest['counts'], ensure_ascii=False)}")
         return 0
+
+    try:
+        manifest = build_manifest(
+            args.model_dir,
+            model_version=resolved_model_ver,
+            engine_min_version=resolved_engine_min,
+            provenance=existing_prov,
+        )
+    except ValueError as exc:
+        print(f"[manifest] FAIL: {exc}", file=sys.stderr)
+        return 1
 
     if args.check:
         if not out_path.exists():
@@ -165,9 +238,9 @@ def main() -> int:
         if args.model_version and existing.get("model_version") != args.model_version:
             print(f"[manifest] FAIL: model_version mismatch ({existing.get('model_version')} != {args.model_version})", file=sys.stderr)
             return 1
-        existing_min = str(existing.get("engine_min_version", "")).strip()
+        existing_min = str(existing.get("engine_min_version", ""))
         try:
-            if not existing_min or _semver_tuple(existing_min) < _semver_tuple(min_needed):
+            if not existing_min or compare_semver(existing_min, min_needed) < 0:
                 print(
                     f"[manifest] FAIL: engine_min_version={existing_min!r} is lower than required {min_needed!r} for files {sorted(manifest['files'])}",
                     file=sys.stderr,

@@ -417,3 +417,26 @@ func TestByWordsIgnoresNeighborContext(t *testing.T) {
 		t.Fatalf("ByWords leaked right context into trailing 'и' split: %q", got)
 	}
 }
+
+func TestProfileSafeBlocksUnilateralRealWordOverwrites(t *testing.T) {
+	eng := loadProductionModelOrFail(t)
+	cleanCases := []string{
+		"В соре нашли старую монету",
+		"Пустая сума для хлеба висела на крюке.",
+		"Старик оставил суму около печи.",
+		"Мы знали, что технологи придут завтра.",
+		"Я понял, что либо ты, либо я ошибаюсь",
+	}
+	for _, s := range cleanCases {
+		if got := eng.Fix(s); got != s {
+			t.Fatalf("ProfileSafe corrupted clean phrase %q -> %q", s, got)
+		}
+	}
+	// While numeric-unit and bilateral contexts still recover genuine typos:
+	if got := eng.Fix("лампа 60 ват"); got != "лампа 60 ватт" {
+		t.Fatalf("numeric unit real-word fix failed: %q", got)
+	}
+	if got := eng.Fix("драгоценный метал и камень"); got != "драгоценный металл и камень" {
+		t.Fatalf("bilateral real-word fix failed: %q", got)
+	}
+}

@@ -25,11 +25,10 @@ import bisect
 import gzip
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
-
-import pymorphy3
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import update_manifest  # noqa: E402
@@ -311,6 +310,70 @@ def load_filtered_bigrams(
     return quantized, rejected
 
 
+def publish_staged_model(
+    stage_dir: Path,
+    out_dir: Path,
+    *,
+    rename_fn=None,
+) -> None:
+    """Publish a verified staged model directory into out_dir as a whole directory swap.
+
+    Preserves non-generated static files (e.g. LICENSE) from an existing out_dir by copying
+    them into stage_dir before swapping. Moves the previous out_dir into a sibling backup
+    directory, moves stage_dir into out_dir, and rolls back automatically on any failure so
+    out_dir is never left half-updated with a mismatched manifest.json and table files.
+    """
+    import shutil
+    import tempfile
+
+    do_rename = rename_fn if rename_fn is not None else os.rename
+    out_resolved = out_dir.resolve()
+    parent = out_resolved.parent
+    parent.mkdir(parents=True, exist_ok=True)
+
+    generated_names = {
+        "unigrams.tsv.gz",
+        "unigrams.tsv",
+        "valid_words.fc.gz",
+        "valid_words.tsv.gz",
+        "valid_words.tsv",
+        "bigrams.tsv.gz",
+        "bigrams.tsv",
+        "manifest.json",
+    }
+
+    if out_resolved.exists():
+        # Preserve static files (such as model/LICENSE) in the new bundle before swap
+        for item in out_resolved.iterdir():
+            if item.name in generated_names or item.name.startswith(".build_"):
+                continue
+            dst = stage_dir / item.name
+            if not dst.exists():
+                if item.is_dir():
+                    shutil.copytree(item, dst)
+                else:
+                    shutil.copy2(item, dst)
+
+    backup_dir: Path | None = None
+    moved_old = False
+    try:
+        if out_resolved.exists():
+            # Create unique sibling backup path on the same filesystem
+            tmp_backup = Path(tempfile.mkdtemp(prefix=f".{out_resolved.name}.backup_", dir=str(parent)))
+            tmp_backup.rmdir()
+            backup_dir = tmp_backup
+            do_rename(out_resolved, backup_dir)
+            moved_old = True
+        do_rename(stage_dir, out_resolved)
+    except BaseException:
+        if moved_old and backup_dir is not None and backup_dir.exists() and not out_resolved.exists():
+            os.rename(backup_dir, out_resolved)
+        raise
+    else:
+        if backup_dir is not None and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+
 def encode_front_coded(sorted_words: list[str]) -> bytes:
     """Front-code a sorted UTF-8 word list into compact human-auditable lines:
     '# front-coded-v1\\n' followed by '<shared_rune_prefix_len><suffix>\\n'.
@@ -341,7 +404,7 @@ def main() -> int:
     parser.add_argument("--out-dir", type=Path, default=MODEL_DIR)
     args = parser.parse_args()
 
-    # Validate ALL explicitly provided input paths BEFORE reading OpenCorpora or touching out_dir!
+    # Validate ALL explicitly provided input paths and SemVer constraints BEFORE reading OpenCorpora or touching out_dir!
     if not args.freq_tsv.is_file():
         print(f"[build_model] FAIL: --freq-tsv not found: {args.freq_tsv}", file=sys.stderr)
         return 1
@@ -351,6 +414,20 @@ def main() -> int:
     if args.bigrams_tsv is not None and not args.bigrams_tsv.is_file():
         print(f"[build_model] FAIL: --bigrams-tsv not found: {args.bigrams_tsv}", file=sys.stderr)
         return 1
+    if args.engine_min_version is not None:
+        required_min = "0.2.0" if args.bigrams_tsv is not None else "0.1.0"
+        try:
+            if update_manifest.compare_semver(args.engine_min_version, required_min) < 0:
+                print(
+                    f"[build_model] FAIL: --engine-min-version={args.engine_min_version!r} is lower than required {required_min!r}",
+                    file=sys.stderr,
+                )
+                return 1
+        except ValueError as exc:
+            print(f"[build_model] FAIL: invalid --engine-min-version: {exc}", file=sys.stderr)
+            return 1
+
+    import pymorphy3
 
     morph = pymorphy3.MorphAnalyzer()
     print("[build_model] Extracting canonical OpenCorpora forms (excluding Erro/Dist/Abbr)...")
@@ -425,8 +502,8 @@ def main() -> int:
         print(f"[build_model] FAIL: required valid words missing from model: {missing_valid}", file=sys.stderr)
         return 1
 
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    # Build and verify the entire model bundle in a staging directory before replacing any output files
+    args.out_dir.resolve().parent.mkdir(parents=True, exist_ok=True)
+    # Build and verify the entire model bundle in a sibling staging directory before publishing
     import shutil
     import tempfile
 
@@ -454,7 +531,7 @@ def main() -> int:
             return 1
         print(f"[build_model] Quantized clean bigrams: {len(bigrams):,} (rejected non-vocab pairs: {bi_rejected:,})")
 
-    stage_dir = Path(tempfile.mkdtemp(prefix=".build_stage_", dir=str(args.out_dir)))
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".{args.out_dir.resolve().name}.stage_", dir=str(args.out_dir.resolve().parent)))
     try:
         st_uni = stage_dir / "unigrams.tsv.gz"
         st_val = stage_dir / "valid_words.fc.gz"
@@ -543,24 +620,15 @@ def main() -> int:
         st_man = stage_dir / "manifest.json"
         st_man.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-        # Promote verified staged artifacts into args.out_dir atomically per file
-        uni_path = args.out_dir / "unigrams.tsv.gz"
-        val_path = args.out_dir / "valid_words.fc.gz"
-        bi_path = args.out_dir / "bigrams.tsv.gz"
-        man_path = args.out_dir / "manifest.json"
-
-        st_uni.replace(uni_path)
-        st_val.replace(val_path)
-        if bigrams:
-            st_bi.replace(bi_path)
-        elif bi_path.exists():
-            bi_path.unlink()
-        legacy_val = args.out_dir / "valid_words.tsv.gz"
-        if legacy_val.exists():
-            legacy_val.unlink()
-        st_man.replace(man_path)
+        # Publish the complete verified directory atomically (with automatic rollback on failure)
+        publish_staged_model(stage_dir, args.out_dir)
     finally:
-        shutil.rmtree(stage_dir, ignore_errors=True)
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+    uni_path = args.out_dir / "unigrams.tsv.gz"
+    val_path = args.out_dir / "valid_words.fc.gz"
+    bi_path = args.out_dir / "bigrams.tsv.gz"
 
     uni_kb = uni_path.stat().st_size / 1024
     val_kb = val_path.stat().st_size / 1024
