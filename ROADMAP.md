@@ -144,7 +144,8 @@
 - **#1 ⭐ TypeScript / JavaScript (`npm i ruspell`):**
   - тонкая TS-обёртка (`.d.ts`) поверх `ruspell-thin.wasm` / `ruspell-core.wasm`;
   - пошаговая обкатка на [rulemma.ru](https://rulemma.ru/): собрать WASM → реализовать первый браузерный инструмент (`/tools/keyboard-layout/`, затем `/tools/spellcheck/`) → проверить npm-кандидат в браузере и Node.js → проверить паритет ответов с Go → проверить обновление кэша и откат (отдельная проверка рантаймов Bun / Deno / Cloudflare Workers из-за отличий загрузки WASM; приватные белые списки остаются строго в серверном HTTP API);
-  - **Контур 2 бенчмарка (JS):** `ruspell` (WASM) vs `nspell + dictionary-ru`, `typo-js`, `spell-checker-js`, `convert-layout` (размер бандла, старт, расходы обёртки, `F1`, `Broken Rate`, раскладка).
+  - **Контур 2 бенчмарка (JS):** `ruspell` (WASM) vs `nspell + dictionary-ru`, `typo-js`, `spell-checker-js`, `convert-layout` (размер бандла, старт, расходы обёртки, `F1`, `Broken Rate`, раскладка);
+  - **Опция Pyodide / JupyterLite (`v0.6.x`, после выпуска WASM и `npm`-пакета):** вместо несовместимого с Go нативного `wasm32-emscripten` (PEP 783) добавить лёгкий Python-адаптер (`sys.platform == "emscripten"` → вызов готового `ruspell-thin.wasm` / `ruspell-core.wasm` через JS-мост Pyodide `import js`), чтобы пакет ставился через `micropip` и работал в браузерных ноутбуках без сервера.
 - **#2 PHP 8.x (`composer require ruspell/ruspell`):**
   - явно выбираемые режимы: локальный `PHP FFI` (~150 строк поверх `libruspell.so`, закрывает удаление `ext-pspell` из PHP 8.4) и опциональный HTTP-клиент (после появления серверных маршрутов API);
   - **Контур 2 бенчмарка (PHP):** `ruspell` (FFI) vs `tigitz/php-spellchecker` (Hunspell CLI) vs `ext-enchant`.
