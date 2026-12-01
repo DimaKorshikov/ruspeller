@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-01
+
+Патч-релиз автономности Windows DLL (`win_amd64`): устранён скрытый динамический импорт `libwinpthread-1.dll` из-за C11 `_Thread_local` (`emutls`) в MinGW-w64, усилена проверка таблицы импорта PE в CI и закрыт тест на пробелы в CLI `--plat-name`. Ядро движка Go, модель `2026.12.1`, C-ABI `v1` и все метрики качества на открытых и 4-доменном наборах полностью идентичны `v0.4.0`.
+
+### Исправлено
+
+- **Автономная Windows DLL без MinGW runtime (`capi/capi.go`):**
+  - на `#if defined(_WIN32)` хранение thread-local ошибки (`ruspell_last_error()`) переведено с `_Thread_local` (вызывающего `emutls` → `libwinpthread-1.dll` в MinGW-w64) на нативное хранилище Windows FLS (`kernel32.dll`: `InitOnceExecuteOnce` + `FlsAlloc` + `HeapAlloc`/`HeapFree`) с автоматическим освобождением буфера при завершении потока (без конфликта `DllMain` с Go runtime, без лимита на число одновременных потоков и без утечки сообщений при повторном использовании TID); на POSIX (`Linux` / `macOS`) сохранено `_Thread_local` / `__thread`;
+  - результат: `ruspell.dll` больше не тянет `libwinpthread-1.dll` / `libgcc_s_seh-1.dll` и загружается на чистой Windows без MinGW/MSYS/Go в `PATH`.
+- **CI Windows-прототип и тесты упаковки (`.github/workflows/ci.yml`, `tests/test_packaging.py`):**
+  - в `windows-prototype` добавлена жёсткая проверка таблицы импорта `objdump -p ruspell.dll` (с контролем `$LASTEXITCODE`, непустого списка `DLL Name:` и отказом при любом импорте `libgcc*`/`libwinpthread*`/`libstdc++*`), перенос рабочего каталога `Push-Location $testRoot` вне checkout и прямой C-ABI тест `ruspell_last_error()` на 270 одновременных потоках через `Barrier` + проверка пустой начальной ошибки в новых потоках после завершения старых;
+  - в `tests/test_packaging.py` закрыто замечание P2 аудита `v0.4.0`: добавлена проверка отклонения пробелов в составном платформенном теге напрямую через CLI `--plat-name`.
+
 ## [0.4.0] - 2026-12-01
 
 Усиление принципа «не навреди» и раскладки по итогам собственной построчно вычитанной 4-доменной проверки (617 строк), обновление модели до **`2026.12.1`** с синхронизацией лексики `rulemma v0.5.0`, сквозной прототип **Windows DLL (`win_amd64`)** в CI и профилирование **мобильного браузерного WASM** (Web Worker 1× и прямой запуск при 4× замедлении CPU). На всех трёх открытых датасетах улучшены F1, Precision и Broken Rate (`RUSpellRU F1 60.91%`, `P 79.91%`, `R 49.21%`, `Broken 0.185%`; `MultidomainGold F1 49.93%`, `P 64.77%`, `R 40.62%`, `Broken 0.431%`; `RuSpellGold F1 54.35%`, `Broken 0.364%`; чистый срез `Fix Safe 0.398%`, при минимальном колебании Recall `-0.10 п.п.` на `MultidomainGold`/`RuSpellGold`).
@@ -144,7 +157,8 @@
 - **Склейки и контекстные омофоны отложены в `v0.2.0`:** униграммный движок намеренно не меняет уже валидные слова (`не`/`ни`) и ещё не разделяет слитные фразы (`вообщем` → `в общем`, `ктото` → `кто-то`, `купитьтелефон` → `купить телефон`). Пропуски снижают Recall, а попытки исправить слитные несловарные токены одним словом (`wrong_fix`) вместе с единичными ложными правками (`broken_clean`) ограничивают Precision на `RUSpellRU test` уровнем `64.7%` на оценщике v1 (`69.4%` на оценщике v2 в `v0.1.1`) при очень низком `Broken Rate = 0.20–0.21%` на чистых словах.
 - **Приватные списки брендов строго вне репозитория:** открытый `ruspell` содержит только базовую защиту международных брендов, фонотактику и `TitleCase`/аббревиатурные правила; отраслевые списки подключаются извне через zero-copy `WithWhitelist` / `WithOverrides`.
 
-[Unreleased]: https://github.com/DimaKorshikov/ruspeller/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/DimaKorshikov/ruspeller/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/DimaKorshikov/ruspeller/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/DimaKorshikov/ruspeller/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/DimaKorshikov/ruspeller/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DimaKorshikov/ruspeller/compare/v0.1.1...v0.2.0

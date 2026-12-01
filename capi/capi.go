@@ -12,9 +12,100 @@ package main
 #include <stddef.h>
 #include <string.h>
 
-#if defined(_MSC_VER)
-#define RUSPELL_TLS __declspec(thread)
-#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#if defined(_WIN32)
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+// Avoid _Thread_local/__thread on Windows (MinGW-w64 emits emutls calls that import
+// libwinpthread-1.dll dynamically). Use native Win32 Fiber-Local Storage (kernel32.dll:
+// InitOnceExecuteOnce + FlsAlloc + HeapAlloc/HeapFree) so ruspell.dll stays completely
+// self-contained without MinGW/MSYS runtime DLLs, supports unlimited concurrent threads
+// without eviction, automatically frees each thread's buffer on thread exit (no DllMain
+// conflict with Go's c-shared runtime), and guarantees fresh threads always start empty
+// even if the OS reuses a numeric TID.
+static INIT_ONCE ruspell_fls_once = INIT_ONCE_STATIC_INIT;
+static DWORD ruspell_fls_index = FLS_OUT_OF_INDEXES;
+
+static VOID WINAPI ruspell_fls_cleanup(PVOID ptr) {
+    if (ptr != NULL) {
+        HeapFree(GetProcessHeap(), 0, ptr);
+    }
+}
+
+static BOOL CALLBACK ruspell_fls_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once;
+    (void)param;
+    (void)ctx;
+    ruspell_fls_index = FlsAlloc(ruspell_fls_cleanup);
+    return (ruspell_fls_index != FLS_OUT_OF_INDEXES) ? TRUE : FALSE;
+}
+
+static DWORD ruspell_ensure_fls_index(void) {
+    InitOnceExecuteOnce(&ruspell_fls_once, ruspell_fls_init_once, NULL, NULL);
+    return ruspell_fls_index;
+}
+
+static void ruspell_set_tls_err(const char *msg, size_t n) {
+    DWORD idx = ruspell_ensure_fls_index();
+    if (idx == FLS_OUT_OF_INDEXES) {
+        return;
+    }
+    char *buf = (char *)FlsGetValue(idx);
+    if (msg == NULL || n == 0) {
+        if (buf != NULL) {
+            buf[0] = '\0';
+        }
+        return;
+    }
+    if (buf == NULL) {
+        buf = (char *)HeapAlloc(GetProcessHeap(), 0, 1024);
+        if (buf == NULL) {
+            return;
+        }
+        if (!FlsSetValue(idx, buf)) {
+            HeapFree(GetProcessHeap(), 0, buf);
+            return;
+        }
+    }
+    if (n >= 1024) {
+        n = 1023;
+    }
+    memcpy(buf, msg, n);
+    buf[n] = '\0';
+}
+
+static size_t ruspell_copy_tls_err(char *dst, size_t cap) {
+    if (dst == NULL || cap == 0) {
+        return 0;
+    }
+    DWORD idx = ruspell_ensure_fls_index();
+    if (idx == FLS_OUT_OF_INDEXES) {
+        dst[0] = '\0';
+        return 0;
+    }
+    const char *buf = (const char *)FlsGetValue(idx);
+    if (buf == NULL || buf[0] == '\0') {
+        dst[0] = '\0';
+        return 0;
+    }
+    size_t n = strlen(buf);
+    if (n >= cap) {
+        n = cap - 1;
+    }
+    if (n > 0) {
+        memcpy(dst, buf, n);
+    }
+    dst[n] = '\0';
+    return n;
+}
+#else
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #define RUSPELL_TLS _Thread_local
 #else
 #define RUSPELL_TLS __thread
@@ -34,9 +125,21 @@ static void ruspell_set_tls_err(const char *msg, size_t n) {
     ruspell_tls_err[n] = '\0';
 }
 
-static const char *ruspell_get_tls_err(void) {
-    return ruspell_tls_err;
+static size_t ruspell_copy_tls_err(char *dst, size_t cap) {
+    if (dst == NULL || cap == 0) {
+        return 0;
+    }
+    size_t n = strlen(ruspell_tls_err);
+    if (n >= cap) {
+        n = cap - 1;
+    }
+    if (n > 0) {
+        memcpy(dst, ruspell_tls_err, n);
+    }
+    dst[n] = '\0';
+    return n;
 }
+#endif
 */
 import "C"
 
@@ -327,7 +430,9 @@ func ruspell_version() *C.char {
 
 //export ruspell_last_error
 func ruspell_last_error() *C.char {
-	return C.CString(C.GoString(C.ruspell_get_tls_err()))
+	var buf [1024]byte
+	n := C.ruspell_copy_tls_err((*C.char)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)))
+	return C.CString(string(buf[:int(n)]))
 }
 
 //export ruspell_free_str

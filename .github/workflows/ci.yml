@@ -80,6 +80,25 @@ jobs:
           python -m build --wheel --no-isolation --outdir dist_wheel $srcDir.FullName
           Get-ChildItem dist_wheel
 
+          # Inspect PE DLL import table before stripping MinGW from PATH (must NOT import libgcc/libwinpthread!)
+          $whlPath = (Get-ChildItem dist_wheel\ruspell-*.whl | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force -Path dll_inspect | Out-Null
+          python -c "import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); z.extract('ruspell/ruspell.dll', 'dll_inspect')" "$whlPath"
+          $objdumpOut = & objdump -p dll_inspect\ruspell\ruspell.dll
+          if ($LASTEXITCODE -ne 0) {
+            throw "objdump -p failed with exit code $LASTEXITCODE"
+          }
+          $imports = @($objdumpOut | Select-String "DLL Name:")
+          if ($imports.Count -lt 1) {
+            throw "objdump -p did not parse any 'DLL Name:' entries from ruspell.dll"
+          }
+          Write-Host "ruspell.dll PE imports ($($imports.Count)):"
+          $imports | ForEach-Object { Write-Host $_.Line }
+          $bad = @($imports | Where-Object { $_.Line -match '(?i)libgcc|libwinpthread|libstdc\+\+|mingw|msys' })
+          if ($bad.Count -gt 0) {
+            throw "ruspell.dll links forbidden non-system MinGW runtime DLL(s): $($bad -join '; ')"
+          }
+
       - name: Inspect wheel contents & test consumer in Cyrillic path with clean PATH (no MinGW/Go)
         shell: pwsh
         run: |
@@ -106,6 +125,7 @@ jobs:
           import multiprocessing
           import os
           import pathlib
+          import threading
           import zipfile
           import ruspell
 
@@ -144,6 +164,65 @@ jobs:
                       assert wl.fix("товар брендикс") == "товар брендикс"
                   with sp.with_overrides({"ифон": "айфон"}) as ov:
                       assert ov.fix("купить ифон") == "купить айфон"
+
+                  # Exercise native Win32 FLS ruspell_last_error() directly through C-ABI across
+                  # 270 (>256) simultaneously waiting threads + post-exit fresh threads (TID reuse).
+                  raw_lib = sp._lib._lib
+                  take_cstr = sp._lib._take_cstr
+                  raw_handle = sp._handle
+                  n_threads = 270
+                  barrier = threading.Barrier(n_threads)
+                  failures = []
+                  fail_lock = threading.Lock()
+
+                  def fls_worker(idx):
+                      try:
+                          init_err = take_cstr(raw_lib.ruspell_last_error())
+                          if init_err != "":
+                              raise AssertionError(f"thread {idx} initial last_error={init_err!r}")
+                          marker = f"win_fls_probe_{idx}_missing.txt"
+                          bad_path = (pathlib.Path(os.environ["TEST_ROOT"]) / marker).as_posix().encode("utf-8")
+                          res_h = raw_lib.ruspell_with_whitelist_file(raw_handle, bad_path, len(bad_path))
+                          if res_h != 0:
+                              raise AssertionError(f"thread {idx} expected handle=0, got {res_h}")
+                          barrier.wait(timeout=30)
+                          got_err = take_cstr(raw_lib.ruspell_last_error())
+                          if marker not in got_err:
+                              raise AssertionError(f"thread {idx} lost/clobbered FLS error: {got_err!r}")
+                          # A subsequent successful call on the same thread must clear its FLS error
+                          if sp.fix("првиет") != "привет":
+                              raise AssertionError(f"thread {idx} fix failed")
+                          cleared = take_cstr(raw_lib.ruspell_last_error())
+                          if cleared != "":
+                              raise AssertionError(f"thread {idx} last_error not cleared: {cleared!r}")
+                      except Exception as exc:
+                          with fail_lock:
+                              failures.append(f"t{idx}: {exc}")
+
+                  threads = [threading.Thread(target=fls_worker, args=(i,)) for i in range(n_threads)]
+                  for t in threads:
+                      t.start()
+                  for t in threads:
+                      t.join(timeout=60)
+                      assert not t.is_alive(), "FLS worker thread hung"
+                  assert not failures, f"Win32 FLS C-ABI failures: {failures[:5]}"
+
+                  # Verify freshly spawned threads after 270 thread exits observe empty initial last_error
+                  fresh_failures = []
+
+                  def fresh_worker(idx):
+                      got = take_cstr(raw_lib.ruspell_last_error())
+                      if got != "":
+                          with fail_lock:
+                              fresh_failures.append(f"fresh{idx}: {got!r}")
+
+                  fresh_threads = [threading.Thread(target=fresh_worker, args=(i,)) for i in range(32)]
+                  for t in fresh_threads:
+                      t.start()
+                  for t in fresh_threads:
+                      t.join(timeout=30)
+                  assert not fresh_failures, f"fresh threads saw stale error: {fresh_failures[:5]}"
+
                   # Test fix_tsv inside a Cyrillic directory path
                   tdir = pathlib.Path(os.environ["TEST_ROOT"])
                   in_tsv = tdir / "вход.tsv"
@@ -167,4 +246,6 @@ jobs:
               main()
           '@ | Set-Content -Encoding UTF8 -Path "$testRoot\smoke_win.py"
 
+          Push-Location $testRoot
           & "$testRoot\venv\Scripts\python.exe" "$testRoot\smoke_win.py"
+          Pop-Location

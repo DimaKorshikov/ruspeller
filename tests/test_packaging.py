@@ -350,10 +350,12 @@ class TestPackagingContract(unittest.TestCase):
                     if host_os != "Windows"
                     else "win_amd64.manylinux_2_28_x86_64"
                 )
+                ws_tag = ". ".join(compat_multi_tag.split("."))
                 for bad_cli_tag, expected_err in (
                     (mixed_arch_tag, "architecture mismatch"),
                     (rev_mixed_tag, "architecture mismatch"),
                     (mixed_os_tag, "mixes multiple operating systems"),
+                    (ws_tag, "whitespace"),
                 ):
                     cli_fail = subprocess.run(
                         [
@@ -371,10 +373,9 @@ class TestPackagingContract(unittest.TestCase):
                         text=True,
                     )
                     self.assertNotEqual(cli_fail.returncode, 0, f"expected CLI failure for {bad_cli_tag}")
-                    self.assertIn(expected_err, cli_fail.stderr + cli_fail.stdout)
+                    self.assertIn(expected_err, (cli_fail.stderr + cli_fail.stdout).lower())
 
                 # Whitespace in RUSPELL_PLAT_NAME MUST be rejected (not stripped into valid tag)
-                ws_tag = ". ".join(compat_multi_tag.split("."))
                 ws_fail = subprocess.run(
                     [
                         sys.executable,

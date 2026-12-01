@@ -8,7 +8,7 @@
     "ruspellru_train.json": "fb0eee97d0a4c6fe5d807ffe3888554bc6e88396b2acec3272b11884dd57e90b"
   },
   "environment": {
-    "ruspell_version": "0.4.0",
+    "ruspell_version": "0.4.1",
     "os": "Linux x86_64",
     "cpu": "AMD Ryzen 9 5950X 16-Core Processor",
     "go_version": "go version go1.23.4 linux/amd64",
@@ -186,7 +186,7 @@
     },
     {
       "key": "full_v020",
-      "label": "5. + Контекстная правка редких слов (полный ruspell 0.4.0)",
+      "label": "5. + Контекстная правка редких слов (полный ruspell 0.4.1)",
       "words_per_sec": 71767.9,
       "ruspellru": {
         "evaluator_version": "2.0",
@@ -269,7 +269,7 @@
   "models": [
     {
       "key": "ruspell_safe",
-      "model": "ruspell 0.4.0 (Safe, Go)",
+      "model": "ruspell 0.4.1 (Safe, Go)",
       "status": "ok",
       "disk_mb": 4.82,
       "load_ms": 1552.9,
@@ -351,7 +351,7 @@
     },
     {
       "key": "ruspell_balanced",
-      "model": "ruspell 0.4.0 (Balanced, Go)",
+      "model": "ruspell 0.4.1 (Balanced, Go)",
       "status": "ok",
       "disk_mb": 4.82,
       "load_ms": 2173.9,
