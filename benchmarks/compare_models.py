@@ -36,6 +36,7 @@ DATA_DIR = ROOT / "benchmarks/data"
 MODEL_DIR = ROOT / "model"
 RESULTS_JSON = ROOT / "benchmarks/results.json"
 RESULTS_MD = ROOT / "benchmarks/RESULTS.md"
+SUPPLEMENTARY_JSON = ROOT / "benchmarks/supplementary_v040.json"
 
 EVALUATOR_VERSION = "2.0"
 
@@ -791,6 +792,88 @@ def render_results_md(report: dict) -> str:
         "| **GPT-4** *(опубликовано в SAGE EACL 2024)* | EACL 2024 `ERRANT Spell` | 54.9 / 76.7 / **64.0** | 25.4 / 68.0 / **37.0** | Низкий Precision на многодоменных текстах |",
         "",
     ]
+
+    supp = report.get("v040_supplementary")
+    if isinstance(supp, dict):
+        dom = supp.get("verified_4domain_eval_summary")
+        if isinstance(dom, dict):
+            dom_by = dom.get("ruspell_0_4_0_safe_clean_by_domain", {})
+            all_d = dom_by.get("all_4_domains", {})
+            news_d = dom_by.get("written_news_ru", {})
+            tags_d = dom_by.get("catalog_tags", {})
+            sem_d = dom_by.get("search_queries", {})
+            com_d = dom_by.get("commercial_queries", {})
+            lines += [
+                f"## 5. Обезличенный 4-доменный проверочный корпус ({dom['rows_total']} построчно вычитанных строк, `v{supp.get('version', '0.4.0')}`)",
+                "",
+                f"Отдельный обезличенный проверочный корпус из {dom['rows_total']} строк ({dom['clean_rows']} чистых = {fmt_int(dom['clean_words_total'])} слов оценщика, {dom['noisy_rows']} строк с реальными ошибками — новости, коммерческие запросы, теги каталогов, поисковые фразы; все строки вычитаны построчно вручную и независимой моделью, внешний белый список брендов `WithWhitelist` не подключался):",
+                "",
+                "| Движок | Precision | Recall | F1 | Порча чистых слов (все 4 домена) | Порча чистых новостей | Раскладка EN→RU (Recall) |",
+                "|---|---:|---:|---:|---:|---:|---:|",
+            ]
+            for row in dom.get("results", []):
+                is_cur = row["model"].startswith("ruspell 0.4.0")
+                name_s = f"**{row['model']}**" if is_cur else row["model"]
+                f1_s = f"**{row['f1']:.2f}%**" if is_cur else f"{row['f1']:.2f}%"
+                brk_s = f"**{row['broken_rate_clean_pct']:.2f}%**" if is_cur else f"{row['broken_rate_clean_pct']:.2f}%"
+                news_s = f"**{row['news_clean_broken_pct']:.2f}%**" if is_cur else f"{row['news_clean_broken_pct']:.2f}%"
+                lay_s = f"**{row['layout_recall_pct']:.1f}%**" if is_cur else f"{row['layout_recall_pct']:.1f}%"
+                lines.append(
+                    f"| {name_s} | {row['precision']:.2f}% | {row['recall']:.2f}% | {f1_s} | {brk_s} | {news_s} | {lay_s} |"
+                )
+            lines += [
+                "",
+                f"<sub>Разбивка порчи чистых слов для `ruspell 0.4.0 (Safe)` без внешнего словаря: всего по 4 доменам — **{all_d.get('broken_words', 0)}/{fmt_int(all_d.get('clean_words', 0))} ({all_d.get('broken_rate_pct', 0):.2f}%)**; "
+                f"письменные новости — **{news_d.get('broken_words', 0)}/{fmt_int(news_d.get('clean_words', 0))} слов в {news_d.get('clean_rows', 0)} строках ({news_d.get('broken_rate_pct', 0):.2f}%)**; "
+                f"теги каталогов — **{tags_d.get('broken_words', 0)}/{fmt_int(tags_d.get('clean_words', 0))} ({tags_d.get('broken_rate_pct', 0):.2f}%)**; "
+                f"поисковые фразы — **{sem_d.get('broken_words', 0)}/{fmt_int(sem_d.get('clean_words', 0))} ({sem_d.get('broken_rate_pct', 0):.2f}%)**; "
+                f"коммерческие запросы — **{com_d.get('broken_words', 0)}/{fmt_int(com_d.get('clean_words', 0))} ({com_d.get('broken_rate_pct', 0):.2f}%)**. "
+                "Большинство оставшихся правок на коммерческих и поисковых строках приходится на транслитерации коммерческих брендов и редкие товарные названия без внешнего `WithWhitelist`.</sub>",
+                "",
+            ]
+
+        py_b = supp.get("python_batch_50k_lines")
+        wasm_b = supp.get("wasm_browser_profiles")
+        if isinstance(py_b, dict) or isinstance(wasm_b, dict):
+            lines += [
+                f"## 6. Профилирование Python-батчинга и WebAssembly (`v{supp.get('version', '0.4.0')}`)",
+                "",
+            ]
+            if isinstance(py_b, dict):
+                lines.append(
+                    f"- **Python `fix_batch` (`ctypes`, {fmt_int(py_b['total_lines'])} строк / {fmt_int(py_b['total_words'])} слов, `chunk_size={py_b['chunk_size_fix']}`):** "
+                    f"**`{fmt_int(py_b['fix_batch_words_per_sec'])} слов/с`** (`{fmt_int(py_b['fix_batch_lines_per_sec'])} строк/с`); "
+                    f"`fix_layout_batch` (`chunk_size={py_b['chunk_size_layout']}`): **`{fmt_int(py_b['fix_layout_batch_words_per_sec'])} слов/с`**."
+                )
+            if isinstance(wasm_b, dict):
+                ww = wasm_b.get("web_worker_1x", {})
+                m4 = wasm_b.get("main_thread_direct_cpu_4x", {})
+                lines += [
+                    "- **Браузерный WASM (Playwright Chromium):** два отдельных контекста замера — выделенный Web Worker (1× CPU, отзывчивость интерфейса по `requestAnimationFrame`) и прямой запуск `window.runDirect` в мобильном viewport `390×844` под проверенным `CDP Emulation.setCPUThrottlingRate(4)`. В колонке памяти указан объём **линейной памяти WASM** (`instance.exports.mem.buffer.byteLength`).",
+                    "",
+                    "| Профиль WASM | По сети (gzip-9) | Контекст исполнения | Старт | Загрузка модели | p50 вызова | Линейная память WASM | Max frame UI |",
+                    "|---|---:|---|---:|---:|---:|---:|---:|",
+                ]
+                for key, label in [
+                    ("thin", "`ruspell-thin.wasm` (раскладка + защита)"),
+                    ("core_unigrams", "`ruspell-core.wasm` + `unigrams.tsv.gz`"),
+                    ("core_full", "`ruspell-core.wasm` + полная 4-слойная модель"),
+                ]:
+                    w = ww.get(key)
+                    if w:
+                        wire_s = f"{w['wire_kb']:.1f} КиБ" if w["wire_kb"] < 1024 else f"{w['wire_kb']/1024:.2f} МиБ"
+                        load_s = "0 мс" if w["load_model_ms"] == 0 else f"{w['load_model_ms']/1000:.2f} с"
+                        lines.append(
+                            f"| {label} | {wire_s} | Web Worker (1× CPU) | {w['boot_ms']:.1f} мс | {load_s} | {w['call_p50_ms']:.1f} мс | {w['wasm_linear_mem_mb']:.1f} МиБ | {w['main_thread_max_frame_ms']:.1f} мс |"
+                        )
+                    d4 = m4.get(key)
+                    if d4:
+                        wire_s = f"{d4['wire_kb']:.1f} КиБ" if d4["wire_kb"] < 1024 else f"{d4['wire_kb']/1024:.2f} МиБ"
+                        load_s = "0 мс" if d4["load_model_ms"] == 0 else f"{d4['load_model_ms']/1000:.2f} с"
+                        lines.append(
+                            f"| {label} | {wire_s} | Прямой запуск (4× CPU, `390×844`) | {d4['boot_ms']:.1f} мс | {load_s} | {d4['call_p50_ms']:.1f} мс | {d4['wasm_linear_mem_mb']:.1f} МиБ | — |"
+                        )
+                lines.append("")
     return "\n".join(lines)
 
 
@@ -1164,6 +1247,8 @@ def main() -> int:
         "fix_clean_benchmark": fix_clean_bench,
         "models": models_out,
     }
+    if SUPPLEMENTARY_JSON.is_file():
+        report["v040_supplementary"] = json.loads(SUPPLEMENTARY_JSON.read_text(encoding="utf-8"))
 
     RESULTS_JSON.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     RESULTS_MD.write_text(render_results_md(report), encoding="utf-8")

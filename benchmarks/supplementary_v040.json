@@ -1,0 +1,177 @@
+{
+  "version": "0.4.0",
+  "python_batch_50k_lines": {
+    "total_lines": 50000,
+    "total_words": 320000,
+    "chunk_size_fix": 8192,
+    "chunk_size_layout": 16384,
+    "fix_batch_words_per_sec": 1354832,
+    "fix_batch_lines_per_sec": 211693,
+    "fix_layout_batch_words_per_sec": 2352450
+  },
+  "wasm_browser_profiles": {
+    "memory_metric": "WASM linear memory (instance.exports.mem.buffer.byteLength, MiB)",
+    "sizes": {
+      "thin_raw_mb": 3.02,
+      "thin_gz_kb": 877.0,
+      "core_raw_mb": 3.85,
+      "core_gz_kb": 1097.0,
+      "unigrams_gz_kb": 295.9,
+      "full_model_kb": 4932.5
+    },
+    "web_worker_1x": {
+      "context": "Playwright Chromium dedicated Web Worker (1x CPU, UI responsiveness via requestAnimationFrame)",
+      "thin": {
+        "wire_kb": 877.0,
+        "boot_ms": 43.0,
+        "load_model_ms": 0.0,
+        "call_p50_ms": 0.2,
+        "wasm_linear_mem_mb": 25.8,
+        "main_thread_max_frame_ms": 16.7
+      },
+      "core_unigrams": {
+        "wire_kb": 1392.9,
+        "boot_ms": 59.0,
+        "load_model_ms": 1446.9,
+        "call_p50_ms": 0.2,
+        "wasm_linear_mem_mb": 118.1,
+        "main_thread_max_frame_ms": 16.8
+      },
+      "core_full": {
+        "wire_kb": 6029.5,
+        "boot_ms": 34.9,
+        "load_model_ms": 8081.6,
+        "call_p50_ms": 0.2,
+        "wasm_linear_mem_mb": 222.1,
+        "main_thread_max_frame_ms": 16.8
+      }
+    },
+    "main_thread_direct_cpu_4x": {
+      "context": "Playwright Chromium mobile viewport (390x844), direct main-thread execution under CDP Emulation.setCPUThrottlingRate(4)",
+      "thin": {
+        "wire_kb": 877.0,
+        "boot_ms": 139.9,
+        "load_model_ms": 0.0,
+        "call_p50_ms": 0.6,
+        "wasm_linear_mem_mb": 25.8
+      },
+      "core_unigrams": {
+        "wire_kb": 1392.9,
+        "boot_ms": 164.2,
+        "load_model_ms": 7011.8,
+        "call_p50_ms": 0.3,
+        "wasm_linear_mem_mb": 118.1
+      }
+    }
+  },
+  "verified_4domain_eval_summary": {
+    "rows_total": 617,
+    "clean_rows": 566,
+    "clean_words_total": 3251,
+    "noisy_rows": 51,
+    "domains": [
+      "written_news_ru",
+      "commercial_queries",
+      "catalog_tags",
+      "search_queries"
+    ],
+    "note": "Aggregated Evaluator v2.0 metrics on an anonymized, line-by-line verified 4-domain Russian corpus without an external brand whitelist.",
+    "ruspell_0_4_0_safe_clean_by_domain": {
+      "written_news_ru": {
+        "clean_rows": 127,
+        "broken_words": 0,
+        "clean_words": 1555,
+        "broken_rate_pct": 0.0
+      },
+      "catalog_tags": {
+        "clean_rows": 142,
+        "broken_words": 10,
+        "clean_words": 505,
+        "broken_rate_pct": 1.98
+      },
+      "search_queries": {
+        "clean_rows": 159,
+        "broken_words": 41,
+        "clean_words": 810,
+        "broken_rate_pct": 5.06
+      },
+      "commercial_queries": {
+        "clean_rows": 138,
+        "broken_words": 29,
+        "clean_words": 381,
+        "broken_rate_pct": 7.61
+      },
+      "all_4_domains": {
+        "clean_rows": 566,
+        "broken_words": 80,
+        "clean_words": 3251,
+        "broken_rate_pct": 2.46
+      }
+    },
+    "results": [
+      {
+        "model": "ruspell 0.4.0 (Safe, Go)",
+        "precision": 36.09,
+        "recall": 78.69,
+        "f1": 49.48,
+        "broken_rate_clean_pct": 2.46,
+        "news_clean_broken_pct": 0.0,
+        "layout_recall_pct": 96.4
+      },
+      {
+        "model": "ruspell 0.3.0 (Safe, база до правок)",
+        "precision": 21.51,
+        "recall": 65.57,
+        "f1": 32.39,
+        "broken_rate_clean_pct": 4.12,
+        "news_clean_broken_pct": 0.45,
+        "layout_recall_pct": 75.0
+      },
+      {
+        "model": "autocorrect 2.6.1 (ru)",
+        "precision": 4.92,
+        "recall": 19.67,
+        "f1": 7.87,
+        "broken_rate_clean_pct": 6.8,
+        "news_clean_broken_pct": 2.38,
+        "layout_recall_pct": 0.0
+      },
+      {
+        "model": "Hunspell (`spylls` + `ru_RU`)",
+        "precision": 3.2,
+        "recall": 26.23,
+        "f1": 5.7,
+        "broken_rate_clean_pct": 14.15,
+        "news_clean_broken_pct": 6.3,
+        "layout_recall_pct": 0.0
+      },
+      {
+        "model": "symspellpy 6.10 (униграммы ruspell)",
+        "precision": 2.67,
+        "recall": 24.59,
+        "f1": 4.82,
+        "broken_rate_clean_pct": 16.06,
+        "news_clean_broken_pct": 7.01,
+        "layout_recall_pct": 0.0
+      },
+      {
+        "model": "pyspellchecker 0.9.1 (ru)",
+        "precision": 1.27,
+        "recall": 21.31,
+        "f1": 2.4,
+        "broken_rate_clean_pct": 29.84,
+        "news_clean_broken_pct": 26.75,
+        "layout_recall_pct": 0.0
+      },
+      {
+        "model": "symspellpy LookupCompound",
+        "precision": 1.12,
+        "recall": 22.95,
+        "f1": 2.14,
+        "broken_rate_clean_pct": 35.56,
+        "news_clean_broken_pct": 24.24,
+        "layout_recall_pct": 0.0
+      }
+    ]
+  }
+}

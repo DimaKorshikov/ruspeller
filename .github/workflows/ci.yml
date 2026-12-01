@@ -10,20 +10,21 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.23"
+          cache: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Set up Node.js (for WASM end-to-end verification)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -49,3 +50,121 @@ jobs:
 
       - name: Run Python API (fork/spawn/NUL), packaging (sdist->wheel), WASM, manifest & example integration tests
         run: make test-examples
+
+  windows-prototype:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.23"
+          cache: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and win_amd64 wheel (ruspell.dll with static libgcc + model/)
+        shell: pwsh
+        run: |
+          python -m pip install --quiet --upgrade "setuptools>=77" build
+          python -m build --sdist --outdir dist_sdist
+          $sdist = Get-ChildItem dist_sdist\ruspell-*.tar.gz | Select-Object -First 1
+          if (-not $sdist) { throw "sdist not built" }
+          New-Item -ItemType Directory -Force -Path sdist_extract | Out-Null
+          tar -xzf $sdist.FullName -C sdist_extract
+          $srcDir = Get-ChildItem sdist_extract -Directory | Select-Object -First 1
+          python -m build --wheel --no-isolation --outdir dist_wheel $srcDir.FullName
+          Get-ChildItem dist_wheel
+
+      - name: Inspect wheel contents & test consumer in Cyrillic path with clean PATH (no MinGW/Go)
+        shell: pwsh
+        run: |
+          $whl = (Get-ChildItem dist_wheel\ruspell-*.whl | Select-Object -First 1).FullName
+          $testRoot = "C:\Temp\тест_ruspell_юникод"
+          if (Test-Path $testRoot) { Remove-Item -Recurse -Force $testRoot }
+          New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
+
+          python -m venv "$testRoot\venv"
+          & "$testRoot\venv\Scripts\python.exe" -m pip install --quiet --no-deps "$whl"
+
+          # Strip MinGW/MSYS/Chocolatey/Strawberry/Go from PATH to verify self-contained ruspell.dll
+          $cleanPath = ($env:PATH -split ';' | Where-Object {
+            $_ -and ($_ -notmatch '(?i)mingw|msys|chocolatey\\bin|strawberry|\\go\\bin')
+          }) -join ';'
+          $env:PATH = $cleanPath
+          $env:PYTHONUTF8 = "1"
+          $env:PYTHONIOENCODING = "utf-8"
+          $env:WHEEL_PATH = $whl
+          $env:TEST_ROOT = $testRoot
+
+          # Write real .py file (required on Windows for multiprocessing 'spawn' to import __main__)
+          @'
+          import multiprocessing
+          import os
+          import pathlib
+          import zipfile
+          import ruspell
+
+
+          def worker(q, texts):
+              with ruspell.RuSpell(strict_version=True) as sp:
+                  q.put(sp.fix_batch(texts))
+
+
+          def main():
+              whl = pathlib.Path(os.environ["WHEEL_PATH"])
+              with zipfile.ZipFile(whl) as zf:
+                  names = set(zf.namelist())
+              assert "ruspell/ruspell.dll" in names, f"missing ruspell.dll: {sorted(names)[:20]}"
+              assert "ruspell/model/manifest.json" in names, "missing bundled model/manifest.json"
+              assert any(n.endswith("LICENSE") for n in names), "missing LICENSE"
+              assert any("THIRD_PARTY_LICENSES" in n for n in names), "missing THIRD_PARTY_LICENSES"
+
+              with ruspell.RuSpell(min_version=ruspell.__version__, strict_version=True) as sp:
+                  assert sp.abi_version == 1
+                  assert sp.library_version == ruspell.__version__
+                  assert sp.package_version == ruspell.__version__
+                  assert sp.fix("ghbdtn, купитьтелефон и аккамулятор") == "привет, купить телефон и аккумулятор"
+                  assert sp.fix("YF,JH Vfkbyf") == "НАБОР Малина"
+                  assert sp.fix("Подарjxysq rjvgktrn") == "Подарочный комплект"
+                  assert sp.fix("карта gtx 1080 8gb") == "карта gtx 1080 8gb"
+                  assert sp.fix("Врач C.H., профессор и метка B.C.: итог") == "Врач C.H., профессор и метка B.C.: итог"
+                  assert sp.fix('"обhf,jnrf"') == '"обработка"'
+                  res = sp.check("првиет, мир! 🚀 аккамулятор")
+                  assert len(res.corrections) == 2
+                  # Exercise ruspell_free_str across 200 calls to catch Windows CRT heap mismatches
+                  for _ in range(200):
+                      assert sp.fix("првиет") == "привет"
+                  assert sp.fix_batch(["ghbdtn", "купитьтелефон", "a\x00b"]) == ["привет", "купить телефон", "a\x00b"]
+                  with sp.with_whitelist(["брендикс"]) as wl:
+                      assert wl.fix("товар брендикс") == "товар брендикс"
+                  with sp.with_overrides({"ифон": "айфон"}) as ov:
+                      assert ov.fix("купить ифон") == "купить айфон"
+                  # Test fix_tsv inside a Cyrillic directory path
+                  tdir = pathlib.Path(os.environ["TEST_ROOT"])
+                  in_tsv = tdir / "вход.tsv"
+                  out_tsv = tdir / "выход.tsv"
+                  in_tsv.write_text("1\tкупитьтелефон\n2\tghbdtn\n", encoding="utf-8")
+                  st = sp.fix_tsv(in_tsv, out_tsv, col=1, workers=2)
+                  assert st["rows"] == 2 and st["changed"] == 2
+                  assert out_tsv.read_text(encoding="utf-8") == "1\tкупить телефон\n2\tпривет\n"
+
+              ctx = multiprocessing.get_context("spawn")
+              q = ctx.Queue()
+              p = ctx.Process(target=worker, args=(q, ["првиет", "купитьтелефон"]))
+              p.start()
+              got = q.get(timeout=30)
+              p.join(timeout=30)
+              assert p.exitcode == 0 and got == ["привет", "купить телефон"]
+              print("WINDOWS_PROTOTYPE_OK:", ruspell.__version__, ascii(os.environ["TEST_ROOT"]))
+
+
+          if __name__ == "__main__":
+              main()
+          '@ | Set-Content -Encoding UTF8 -Path "$testRoot\smoke_win.py"
+
+          & "$testRoot\venv\Scripts\python.exe" "$testRoot\smoke_win.py"

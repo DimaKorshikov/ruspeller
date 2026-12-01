@@ -211,13 +211,17 @@ func isRomanNumeralToken(s string) bool {
 	return true
 }
 
-// normalizeKey lowercases s and folds ё/Ё -> е for dictionary and whitelist lookup.
+// normalizeKey lowercases s, folds ё/Ё -> е, and normalizes Unicode non-breaking hyphen (U+2011) -> '-'
+// for dictionary and whitelist lookup.
 func normalizeKey(s string) string {
 	low := strings.ToLower(s)
-	if !strings.ContainsRune(low, 'ё') {
-		return low
+	if strings.ContainsRune(low, 'ё') {
+		low = strings.ReplaceAll(low, "ё", "е")
 	}
-	return strings.ReplaceAll(low, "ё", "е")
+	if strings.ContainsRune(low, '\u2011') {
+		low = strings.ReplaceAll(low, "\u2011", "-")
+	}
+	return low
 }
 
 // preserveCase transfers capitalization pattern of orig onto repl:

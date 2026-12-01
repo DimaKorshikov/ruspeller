@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import gzip
+import json
 import multiprocessing
 import os
 import platform
@@ -62,7 +63,8 @@ class TestPythonBindings(unittest.TestCase):
         self.assertEqual(self.sp.abi_version, ABI_VERSION)
         self.assertEqual(self.sp.library_version, ruspell.__version__)
         self.assertEqual(self.sp.package_version, ruspell.__version__)
-        self.assertEqual(self.sp.model_version, "2026.11.3")
+        expected_model_ver = json.loads((ROOT / "model" / "manifest.json").read_text(encoding="utf-8"))["model_version"]
+        self.assertEqual(self.sp.model_version, expected_model_ver)
         info = self.sp.version_info()
         self.assertEqual(info["abi_version"], 1)
         self.assertEqual(info["model_schema_version"], MODEL_SCHEMA_VERSION)
@@ -308,16 +310,18 @@ else:
                 parse_semver_strict(bad)
 
         # Prerelease native library MUST NOT satisfy release min_version or strict_version
+        pkg_ver = ruspell.__version__
+
         class _FakePreLib:
             abi_version = ABI_VERSION
-            version = "0.3.0-rc.1"
+            version = f"{pkg_ver}-rc.1"
 
         with self.assertRaises(RuSpellVersionError):
-            RuSpell("none", min_version="0.3.0", _native=_FakePreLib())  # type: ignore[arg-type]
+            RuSpell("none", min_version=pkg_ver, _native=_FakePreLib())  # type: ignore[arg-type]
         with self.assertRaises(RuSpellVersionError):
             RuSpell("none", strict_version=True, _native=_FakePreLib())  # type: ignore[arg-type]
 
-        with RuSpell("none", min_version="0.3.0-rc.1") as ok_pre:
+        with RuSpell("none", min_version=f"{pkg_ver}-rc.1") as ok_pre:
             self.assertEqual(ok_pre.fix_layout("ghbdtn"), "привет")
 
     def test_fix_tsv_preserves_existing_output_on_late_error(self) -> None:
@@ -381,48 +385,58 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
 
             self.assertTrue(_stat.S_ISFIFO(os.lstat(fifo_path).st_mode), "FIFO was clobbered!")
 
-            # 3. Concurrent permission tightening (0644 -> 0600) while fix_tsv is running MUST NOT
-            # publish a 0644 file: fix_tsv aborts safely and preserves the tightened 0600 original.
+            # 3. Deterministic concurrent permission tightening (0644 -> 0600) while fix_tsv is
+            # blocked waiting for EOF on a POSIX FIFO input pipe MUST unconditionally abort with
+            # OSError and preserve both the tightened 0600 mode and original file contents.
             import threading as _th
             import time as _time
 
-            big_in = tmp_path / "big_in.tsv"
-            big_in.write_text(
-                "".join(f"{i}\tкупитьтелефон и лампа 60 ват\n" for i in range(4000)),
-                encoding="utf-8",
-            )
+            in_fifo = tmp_path / "in.fifo"
+            os.mkfifo(in_fifo)
             race_out = tmp_path / "race_out.tsv"
             race_out.write_text("OLD_CONTENT\n", encoding="utf-8")
             os.chmod(race_out, 0o644)
 
-            stop_watch = _th.Event()
             tightened = _th.Event()
+            feeder_err: list[BaseException] = []
 
-            def _tighten_when_tmp_appears() -> None:
-                while not stop_watch.is_set():
-                    if list(tmp_path.glob(".ruspell-tsv-*.tmp")):
-                        os.chmod(race_out, 0o600)
-                        tightened.set()
-                        return
-                    _time.sleep(0.001)
-
-            watcher = _th.Thread(target=_tighten_when_tmp_appears, daemon=True)
-            watcher.start()
-            try:
-                err_caught = False
+            def _feed_and_tighten() -> None:
                 try:
-                    self.sp.fix_tsv(big_in, race_out, col=1, workers=1)
-                except OSError:
-                    err_caught = True
-            finally:
-                stop_watch.set()
-                watcher.join(timeout=5)
+                    # Opening FIFO for write blocks until fix_tsv opens it for read,
+                    # then keeping it open holds fix_tsv deterministically before commitTemp.
+                    with open(in_fifo, "w", encoding="utf-8") as wf:
+                        wf.write("1\tкупитьтелефон и лампа 60 ват\n")
+                        wf.flush()
+                        deadline = _time.monotonic() + 5.0
+                        while _time.monotonic() < deadline:
+                            if list(tmp_path.glob(".ruspell-tsv-*.tmp")):
+                                os.chmod(race_out, 0o600)
+                                tightened.set()
+                                break
+                            _time.sleep(0.005)
+                except BaseException as exc:  # pragma: no cover - defensive capture
+                    feeder_err.append(exc)
 
-            self.assertTrue(tightened.is_set(), "watcher did not observe temp file during fix_tsv")
+            feeder = _th.Thread(target=_feed_and_tighten, daemon=True)
+            feeder.start()
+            try:
+                with self.assertRaises(OSError):
+                    self.sp.fix_tsv(in_fifo, race_out, col=1, workers=1)
+            finally:
+                # If fix_tsv ever failed before opening in_fifo, drain non-blocking so feeder exits cleanly.
+                if feeder.is_alive():
+                    try:
+                        fd = os.open(in_fifo, os.O_RDONLY | os.O_NONBLOCK)
+                        os.close(fd)
+                    except OSError:
+                        pass
+                feeder.join(timeout=5)
+
+            self.assertEqual(feeder_err, [], f"FIFO feeder thread failed: {feeder_err!r}")
+            self.assertTrue(tightened.is_set(), "feeder did not observe temp file during fix_tsv")
             final_mode = _stat.S_IMODE(os.stat(race_out).st_mode)
             self.assertEqual(final_mode, 0o600, f"concurrent 0644->0600 tightening was reverted to {oct(final_mode)}")
-            if err_caught:
-                self.assertEqual(race_out.read_text(encoding="utf-8"), "OLD_CONTENT\n")
+            self.assertEqual(race_out.read_text(encoding="utf-8"), "OLD_CONTENT\n")
             self.assertEqual(list(tmp_path.glob(".ruspell-tsv-*.tmp")), [])
 
     def test_batch_and_tsv_boundary_checks(self) -> None:

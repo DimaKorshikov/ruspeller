@@ -1108,6 +1108,45 @@ func hasClauseBoundary(gap string) bool {
 	return strings.Contains(gap, "—") || strings.Contains(gap, "–")
 }
 
+// hasSentenceEnd returns true when the gap between two adjacent tokens ends a sentence
+// (period, exclamation, question mark, ellipsis, or newline) or opens quoted direct speech
+// after a colon (e.g. `он сказал: «Првиет, мир!»`). Plain dashes and mid-sentence opening
+// quotes ("трасса Сосново – Луговое", "проект «Сириус»") are NOT sentence ends.
+func hasSentenceEnd(gap string) bool {
+	colonIdx := -1
+	for i := 0; i < len(gap); i++ {
+		switch gap[i] {
+		case '\n', '\r', '.', '!', '?':
+			return true
+		case ':':
+			if colonIdx < 0 {
+				colonIdx = i
+			}
+		}
+	}
+	if strings.Contains(gap, "…") {
+		return true
+	}
+	if colonIdx >= 0 && strings.ContainsAny(gap[colonIdx+1:], "«\"„“") {
+		return true
+	}
+	return false
+}
+
+// isQuotedSingleTitle returns true when a TitleCase word is immediately wrapped on both sides
+// by matching/standard quote marks (e.g. «Сильварис», «Алтима», "Нарвита"), which in Russian
+// almost always denotes a proper name, brand, cultivar, or title rather than sentence prose.
+func isQuotedSingleTitle(text string, tok token) bool {
+	if !isTitleCaseWord(tok.Text) || tok.ByteStart <= 0 || tok.ByteEnd >= len(text) {
+		return false
+	}
+	prevR, _ := utf8.DecodeLastRuneInString(text[:tok.ByteStart])
+	nextR, _ := utf8.DecodeRuneInString(text[tok.ByteEnd:])
+	openQ := prevR == '«' || prevR == '"' || prevR == '„' || prevR == '“'
+	closeQ := nextR == '»' || nextR == '"' || nextR == '“' || nextR == '”'
+	return openQ && closeQ
+}
+
 // CheckWithOptions analyzes text with explicit Options and returns structured corrections.
 func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 	if text == "" {
@@ -1172,6 +1211,10 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					if dec := e.evaluateRUToENLayoutToken(tok, opts, model); dec.convert {
 						layoutDecs[i] = dec
 					}
+				} else if !opts.IgnoreLatin && hasCyrillic(tok.Text) && hasASCIIAlpha(tok.Text) {
+					if dec := e.evaluateMixedScriptLayoutToken(tok, opts, model); dec.convert {
+						layoutDecs[i] = dec
+					}
 				}
 			}
 
@@ -1221,7 +1264,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 			hasPlainLeftGap = isPlainSpaceBetween(text, tokens[i-1], tok)
 			prevTxt := tokens[i-1].Text
 			prevEndedSent := len(prevTxt) > 0 && (prevTxt[len(prevTxt)-1] == '.' || prevTxt[len(prevTxt)-1] == '!' || prevTxt[len(prevTxt)-1] == '?')
-			if prevEndedSent || hasClauseBoundary(gap) || strings.ContainsAny(gap, "«\"„“") {
+			if prevEndedSent || hasSentenceEnd(gap) {
 				atSentenceStart = true
 			}
 		}
@@ -1380,8 +1423,9 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 			prevEndByte = tok.ByteEnd
 			continue
 		}
-		// 2) Mid-sentence TitleCase word in ProfileSafe — proper noun / surname / brand
-		if opts.Profile == ProfileSafe && !atSentenceStart && isTitleCaseWord(tok.Text) {
+		// 2) Mid-sentence TitleCase word or quoted single-word proper title («Сильварис», «Алтима»)
+		// in ProfileSafe — proper noun / surname / brand / cultivar name.
+		if opts.Profile == ProfileSafe && ((!atSentenceStart && isTitleCaseWord(tok.Text)) || isQuotedSingleTitle(text, tok)) {
 			prevNormWord = norm
 			prevCtxWord = normalizeContextToken(tok.Text)
 			prevEndByte = tok.ByteEnd
@@ -1438,6 +1482,13 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		if !opts.DisableSegmentation && !opts.DisableSplit && !strings.ContainsRune(norm, '-') {
 			hyphCand, hasHyph = model.suggestHyphenInsertion(norm)
 			splitCand, hasSplit = model.suggestSplit(norm, prevCtx, nextCtx, opts)
+			// In ProfileSafe, never split short/medium ALL-CAPS brand/code tokens (<= 10 runes,
+			// e.g. "СЕВЕРМАКС 5000") without strong written-Russian bigram proof, regardless of
+			// whether lowercase text appears elsewhere on the line, while still splitting long
+			// glued ALL-CAPS phrases like "КУПИТЬТЕЛЕФОН" (13 runes) and bigram pairs like "НЕЗНАЮ".
+			if hasSplit && opts.Profile == ProfileSafe && isAllUpperLetters(tok.Text) && tok.RuneLen <= 10 && (!splitCand.hasBigram || splitCand.bigramCnt < 500) {
+				hasSplit = false
+			}
 		}
 
 		// 6a. Prefer dictionary-verified missing hyphen ("ктото" -> "кто-то", "изза" -> "из-за")

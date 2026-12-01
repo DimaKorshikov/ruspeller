@@ -136,6 +136,72 @@ class TestPackagingContract(unittest.TestCase):
             self.assertNotEqual(no_model.returncode, 0)
             self.assertIn("Missing required ruspell model files", no_model.stderr + no_model.stdout)
 
+            # 3b. Negative guard C: cross-OS RUSPELL_PLAT_NAME without matching prebuilt library MUST fail
+            wrong_plat_env = {**os.environ, "GO": go_bin}
+            if platform.system() == "Windows":
+                wrong_plat_env["RUSPELL_PLAT_NAME"] = "manylinux_2_28_x86_64"
+            else:
+                wrong_plat_env["RUSPELL_PLAT_NAME"] = "win_amd64"
+            wrong_plat = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"from setuptools import build_meta; build_meta.build_wheel({str(td_path / 'fail_wrong_plat')!r})",
+                ],
+                cwd=src_dir,
+                env=wrong_plat_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(wrong_plat.returncode, 0)
+            self.assertIn("differs from host", wrong_plat.stderr + wrong_plat.stdout)
+
+            # 3c. Negative guard D: RUSPELL_PREBUILT_LIB with wrong binary format/extension MUST fail
+            fake_dll = td_path / "not_a_dll.so"
+            fake_dll.write_bytes(b"\x7fELF" + b"\x00" * 32)
+            bad_prebuilt = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"from setuptools import build_meta; build_meta.build_wheel({str(td_path / 'fail_bad_prebuilt')!r})",
+                ],
+                cwd=src_dir,
+                env={
+                    **os.environ,
+                    "GO": go_bin,
+                    "RUSPELL_PLAT_NAME": "win_amd64",
+                    "RUSPELL_PREBUILT_LIB": str(fake_dll),
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_prebuilt.returncode, 0)
+            self.assertIn("not a valid Windows PE .dll", bad_prebuilt.stderr + bad_prebuilt.stdout)
+
+            # 3d. Negative guard E: same OS, DIFFERENT architecture without RUSPELL_PREBUILT_LIB MUST fail
+            host_os = platform.system()
+            host_mach = platform.machine().lower()
+            is_arm = host_mach in ("arm64", "aarch64")
+            if host_os == "Linux":
+                same_os_other_arch = "manylinux_2_28_x86_64" if is_arm else "manylinux_2_28_aarch64"
+            elif host_os == "Darwin":
+                same_os_other_arch = "macosx_10_15_x86_64" if is_arm else "macosx_11_0_arm64"
+            else:
+                same_os_other_arch = "win_amd64" if is_arm else "win_arm64"
+            wrong_arch_native = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"from setuptools import build_meta; build_meta.build_wheel({str(td_path / 'fail_wrong_arch_native')!r})",
+                ],
+                cwd=src_dir,
+                env={**os.environ, "GO": go_bin, "RUSPELL_PLAT_NAME": same_os_other_arch},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(wrong_arch_native.returncode, 0)
+            self.assertIn("differs from host", wrong_arch_native.stderr + wrong_arch_native.stdout)
+
             # 4. Positive build: sdist -> platform wheel
             whl_out = subprocess.run(
                 [
@@ -153,6 +219,208 @@ class TestPackagingContract(unittest.TestCase):
             whl_path = dist_dir / whl_name
             self.assertTrue(whl_path.is_file())
             self.assertNotIn("-any.whl", whl_name)
+
+            # 4b. Negative guard F: real host-arch binary paired with SAME-OS DIFFERENT-ARCH tag MUST fail
+            with zipfile.ZipFile(whl_path) as zf:
+                built_lib_entry = next(
+                    n for n in zf.namelist() if n.startswith("ruspell/") and n.endswith((".so", ".dylib", ".dll"))
+                )
+                real_lib_path = td_path / Path(built_lib_entry).name
+                real_lib_path.write_bytes(zf.read(built_lib_entry))
+
+            wrong_arch_prebuilt = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"from setuptools import build_meta; build_meta.build_wheel({str(td_path / 'fail_wrong_arch_prebuilt')!r})",
+                ],
+                cwd=src_dir,
+                env={
+                    **os.environ,
+                    "GO": go_bin,
+                    "RUSPELL_PLAT_NAME": same_os_other_arch,
+                    "RUSPELL_PREBUILT_LIB": str(real_lib_path),
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(wrong_arch_prebuilt.returncode, 0)
+            self.assertIn("architecture mismatch", wrong_arch_prebuilt.stderr + wrong_arch_prebuilt.stdout)
+
+            # 4c. Negative guard G: bdist_wheel --plat-name override with same-OS different arch MUST fail
+            wrong_cli_plat = subprocess.run(
+                [
+                    sys.executable,
+                    "setup.py",
+                    "bdist_wheel",
+                    "--plat-name",
+                    same_os_other_arch,
+                    "--dist-dir",
+                    str(td_path / "fail_cli_plat"),
+                ],
+                cwd=src_dir,
+                env={**os.environ, "GO": go_bin},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(wrong_cli_plat.returncode, 0)
+            self.assertIn("architecture mismatch", wrong_cli_plat.stderr + wrong_cli_plat.stdout)
+
+            # 4d. Negative guards H & I: compressed PEP 425 tag mixing x86_64 + aarch64 MUST fail
+            if host_os == "Linux":
+                mixed_arch_tag = "manylinux_2_28_x86_64.manylinux_2_28_aarch64"
+                compat_multi_tag = (
+                    "manylinux_2_17_aarch64.manylinux2014_aarch64"
+                    if is_arm
+                    else "manylinux_2_17_x86_64.manylinux2014_x86_64"
+                )
+            elif host_os == "Darwin":
+                mixed_arch_tag = "macosx_10_15_x86_64.macosx_11_0_arm64"
+                compat_multi_tag = (
+                    "macosx_11_0_arm64.macosx_12_0_arm64"
+                    if is_arm
+                    else "macosx_10_15_x86_64.macosx_11_0_x86_64"
+                )
+            else:
+                mixed_arch_tag = "win_amd64.win_arm64"
+                compat_multi_tag = None
+
+            mixed_prebuilt = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"from setuptools import build_meta; build_meta.build_wheel({str(td_path / 'fail_mixed_prebuilt')!r})",
+                ],
+                cwd=src_dir,
+                env={
+                    **os.environ,
+                    "GO": go_bin,
+                    "RUSPELL_PLAT_NAME": mixed_arch_tag,
+                    "RUSPELL_PREBUILT_LIB": str(real_lib_path),
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(mixed_prebuilt.returncode, 0)
+            self.assertIn("architecture mismatch", mixed_prebuilt.stderr + mixed_prebuilt.stdout)
+
+            mixed_native = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    f"from setuptools import build_meta; build_meta.build_wheel({str(td_path / 'fail_mixed_native')!r})",
+                ],
+                cwd=src_dir,
+                env={**os.environ, "GO": go_bin, "RUSPELL_PLAT_NAME": mixed_arch_tag},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(mixed_native.returncode, 0)
+            self.assertIn("differs from host", mixed_native.stderr + mixed_native.stdout)
+
+            # 4e. Positive guard J: compressed PEP 425 tag with two compatible aliases of the SAME arch MUST pass
+            if compat_multi_tag:
+                compat_dist = td_path / "compat_multi_dist"
+                compat_dist.mkdir()
+                compat_out = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        f"from setuptools import build_meta; print(build_meta.build_wheel({str(compat_dist)!r}))",
+                    ],
+                    cwd=src_dir,
+                    env={
+                        **os.environ,
+                        "GO": go_bin,
+                        "RUSPELL_PLAT_NAME": compat_multi_tag,
+                        "RUSPELL_PREBUILT_LIB": str(real_lib_path),
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                compat_whl = compat_out.stdout.strip().splitlines()[-1]
+                self.assertIn(f"-py3-none-{compat_multi_tag}.whl", compat_whl)
+                self.assertTrue((compat_dist / compat_whl).is_file())
+
+                # 4f. CLI --plat-name compressed tag guards (both arch orders, mixed OS, whitespace, compatible pair)
+                rev_mixed_tag = ".".join(reversed(mixed_arch_tag.split(".")))
+                mixed_os_tag = (
+                    f"{compat_multi_tag.split('.')[0]}.win_amd64"
+                    if host_os != "Windows"
+                    else "win_amd64.manylinux_2_28_x86_64"
+                )
+                for bad_cli_tag, expected_err in (
+                    (mixed_arch_tag, "architecture mismatch"),
+                    (rev_mixed_tag, "architecture mismatch"),
+                    (mixed_os_tag, "mixes multiple operating systems"),
+                ):
+                    cli_fail = subprocess.run(
+                        [
+                            sys.executable,
+                            "setup.py",
+                            "bdist_wheel",
+                            "--plat-name",
+                            bad_cli_tag,
+                            "--dist-dir",
+                            str(td_path / "fail_cli_multi"),
+                        ],
+                        cwd=src_dir,
+                        env={**os.environ, "GO": go_bin},
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(cli_fail.returncode, 0, f"expected CLI failure for {bad_cli_tag}")
+                    self.assertIn(expected_err, cli_fail.stderr + cli_fail.stdout)
+
+                # Whitespace in RUSPELL_PLAT_NAME MUST be rejected (not stripped into valid tag)
+                ws_tag = ". ".join(compat_multi_tag.split("."))
+                ws_fail = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        f"from setuptools import build_meta; build_meta.build_wheel({str(td_path / 'fail_ws')!r})",
+                    ],
+                    cwd=src_dir,
+                    env={
+                        **os.environ,
+                        "GO": go_bin,
+                        "RUSPELL_PLAT_NAME": ws_tag,
+                        "RUSPELL_PREBUILT_LIB": str(real_lib_path),
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(ws_fail.returncode, 0)
+                self.assertIn("whitespace", (ws_fail.stderr + ws_fail.stdout).lower())
+
+                # Compatible compressed tag via CLI --plat-name MUST preserve '.' and emit both WHEEL Tag entries
+                cli_ok_dir = td_path / "cli_compat_multi_dist"
+                cli_ok_dir.mkdir()
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "setup.py",
+                        "bdist_wheel",
+                        "--plat-name",
+                        compat_multi_tag,
+                        "--dist-dir",
+                        str(cli_ok_dir),
+                    ],
+                    cwd=src_dir,
+                    env={**os.environ, "GO": go_bin},
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                cli_wheels = list(cli_ok_dir.glob("*.whl"))
+                self.assertEqual(len(cli_wheels), 1)
+                self.assertIn(f"-py3-none-{compat_multi_tag}.whl", cli_wheels[0].name)
+                with zipfile.ZipFile(cli_wheels[0]) as czf:
+                    wheel_meta_name = next(n for n in czf.namelist() if n.endswith(".dist-info/WHEEL"))
+                    wheel_meta = czf.read(wheel_meta_name).decode("utf-8")
+                    for part in compat_multi_tag.split("."):
+                        self.assertIn(f"Tag: py3-none-{part}", wheel_meta)
 
             # 5. Inspect wheel contents, SPDX expression, and native binary hygiene
             with zipfile.ZipFile(whl_path) as zf:

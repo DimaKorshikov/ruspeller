@@ -181,9 +181,11 @@ func tokenize(text string) []token {
 		}
 
 		// 2. If chunk looks like an ASCII+QWERTY-layout token (has ASCII letters and
-		//    internal/boundary QWERTY layout punctuation like "hf,jnf", "[jhjij", "gj;fkeqcnf", "k.,k."),
-		//    keep it intact so layout.go can inspect boundary punctuation cleanly!
-		if isPotentialLayoutChunk(chunk) {
+		//    internal/boundary QWERTY layout punctuation like "hf,jnf", "[jhjij", "gj;fkeqcnf", "k.,k.")
+		//    OR a mid-word mixed Cyrillic+ASCII layout switch with internal QWERTY punctuation strictly
+		//    inside the ASCII segment (e.g. "обhf,jnrf" -> "обработка", while splitting "привет,world"),
+		//    keep it intact so layout.go can inspect it cleanly!
+		if isPotentialLayoutChunk(chunk) || isPotentialMixedLayoutChunk(chunk) {
 			advance(tStart)
 			tokens = append(tokens, makeToken(text, tStart, tEnd, runePos, row, col, tokWord))
 			continue
@@ -205,8 +207,9 @@ func tokenize(text string) []token {
 					j += szk
 					continue
 				}
-				// Allow internal hyphen, slash (б/у, 8/256), dot/comma between digits (1.5, 2,6), apostrophe (O'Reilly)
-				if (rk == '-' || rk == '/' || rk == '\'' || rk == '’') && j+szk < chunkEnd {
+				// Allow internal hyphen (ASCII '-' or Unicode non-breaking hyphen U+2011),
+				// slash (б/у, 8/256), dot/comma between digits (1.5, 2,6), apostrophe (O'Reilly)
+				if (rk == '-' || rk == '\u2011' || rk == '/' || rk == '\'' || rk == '’') && j+szk < chunkEnd {
 					nextR, _ := utf8.DecodeRuneInString(text[j+szk:])
 					if isWordCoreRune(nextR) {
 						j += szk
@@ -255,36 +258,67 @@ func makeToken(text string, bStart, bEnd, rPos, row, col int, kind tokenKind) to
 // chars if the chunk is an ASCII layout candidate).
 func trimOuterSentencePunct(text string, start, end int) (int, int) {
 	for start < end {
-		r, sz := utf8.DecodeRuneInString(text[start:end])
-		switch r {
-		case '(', '«', '„', '“', '—', '–', '•':
-			start += sz
-		default:
-			goto trimRight
+		prevStart, prevEnd := start, end
+		for start < end {
+			r, sz := utf8.DecodeRuneInString(text[start:end])
+			switch r {
+			case '(', '«', '„', '“', '—', '–', '•':
+				start += sz
+			default:
+				goto trimRight
+			}
 		}
-	}
-trimRight:
-	for start < end {
-		r, sz := utf8.DecodeLastRuneInString(text[start:end])
-		switch r {
-		case ')', '»', '“', '”', '!', '?', '…', '—', '–':
-			end -= sz
-		case '.', ',', ';', ':':
-			// Keep trailing layout-punct if chunk contains ASCII letters (handled later in layout.go)
-			// EXCEPT for URLs/emails where trailing sentence dot/comma should be stripped!
-			sub := text[start : end-sz]
-			if isEmailToken(sub) || isURLToken(sub) {
+	trimRight:
+		for start < end {
+			r, sz := utf8.DecodeLastRuneInString(text[start:end])
+			switch r {
+			case ')', '»', '“', '”', '!', '?', '…', '—', '–':
 				end -= sz
-				continue
+			case '.', ',', ';', ':':
+				// Keep trailing layout-punct if chunk contains ASCII letters (handled later in layout.go)
+				// EXCEPT for URLs/emails, Cyrillic-containing chunks, or paired straight-quoted chunks
+				// (e.g. `"C.H.",` or `"ghbdtn",`) where trailing sentence punct is never part of a word!
+				sub := text[start : end-sz]
+				if isEmailToken(sub) || isURLToken(sub) {
+					end -= sz
+					continue
+				}
+				if hasCyrillic(sub) {
+					end -= sz
+					continue
+				}
+				if len(sub) >= 2 && sub[0] == '"' && sub[len(sub)-1] == '"' {
+					end -= sz
+					continue
+				}
+				goto trimQuotes
+			default:
+				goto trimQuotes
 			}
-			// If the chunk contains Cyrillic letters, trailing sentence punct is never part of a word
-			if hasCyrillic(sub) {
-				end -= sz
-				continue
+		}
+	trimQuotes:
+		// Strip paired straight double quotes wrapping a token (e.g. `"обhf,jnrf"`, `"ghbdtn"`,
+		// `"C.H."`, `"https://example.com"`), while preserving unpaired leading `"` on pure-ASCII
+		// QWERTY tokens like `"nj` ("Это") / `"rhfy` ("Экран").
+		if end-start >= 2 && text[start] == '"' && text[end-1] == '"' {
+			start++
+			end--
+		} else if start < end {
+			// In multi-word straight-quoted phrases with Cyrillic (e.g. `"обhf,jnrf текста"`),
+			// a leading `"` before a Cyrillic letter or a trailing `"` on a Cyrillic-containing
+			// chunk is always a quotation mark, never QWERTY Shift+' ('Э').
+			if text[start] == '"' && start+1 < end {
+				nextR, _ := utf8.DecodeRuneInString(text[start+1 : end])
+				if isCyrillicLetter(nextR) {
+					start++
+				}
 			}
-			return start, end
-		default:
-			return start, end
+			if start < end && text[end-1] == '"' && hasCyrillic(text[start:end-1]) {
+				end--
+			}
+		}
+		if start == prevStart && end == prevEnd {
+			break
 		}
 	}
 	return start, end
@@ -315,6 +349,57 @@ func isPotentialLayoutChunk(s string) bool {
 		return false
 	}
 	return hasASCII && hasLayoutPunct
+}
+
+// isPotentialMixedLayoutChunk detects a single mid-word Cyrillic <-> ASCII keyboard switch
+// containing internal QWERTY layout punctuation strictly inside the ASCII segment
+// (e.g. "обhf,jnrf" -> "обработка"), while NEVER swallowing real sentence punctuation
+// adjacent to Cyrillic letters (e.g. "привет,world" or "world,привет").
+func isPotentialMixedLayoutChunk(s string) bool {
+	rs := []rune(s)
+	if len(rs) < 5 {
+		return false
+	}
+	cyrCount := 0
+	ascLetters := 0
+	punctCount := 0
+	transitions := 0
+	prevKind := 0 // 1 = cyr, 2 = asc/layout-punct
+	for i, r := range rs {
+		if isCyrillicLetter(r) {
+			cyrCount++
+			if prevKind != 0 && prevKind != 1 {
+				transitions++
+			}
+			prevKind = 1
+			continue
+		}
+		if isASCIILetter(r) {
+			ascLetters++
+			if prevKind != 0 && prevKind != 2 {
+				transitions++
+			}
+			prevKind = 2
+			continue
+		}
+		if isQWERTYLayoutPunct(r) {
+			// Common sentence separators (.,;:) must sit strictly between ASCII chars,
+			// never touching a Cyrillic letter ("привет,world", "world,привет").
+			if r == ',' || r == '.' || r == ';' || r == ':' {
+				if i == 0 || i+1 >= len(rs) || !isASCIILetter(rs[i-1]) || !isASCIILetter(rs[i+1]) {
+					return false
+				}
+			}
+			punctCount++
+			if prevKind != 0 && prevKind != 2 {
+				transitions++
+			}
+			prevKind = 2
+			continue
+		}
+		return false
+	}
+	return transitions == 1 && cyrCount >= 2 && ascLetters >= 2 && punctCount >= 1
 }
 
 func hasCyrillic(s string) bool {
@@ -350,7 +435,7 @@ func isPureCyrillicWord(s string) bool {
 			hasLetter = true
 			continue
 		}
-		if r == '-' {
+		if r == '-' || r == '\u2011' {
 			continue
 		}
 		return false
@@ -365,7 +450,7 @@ func isPureLatinWord(s string) bool {
 			hasLetter = true
 			continue
 		}
-		if r == '-' || r == '\'' {
+		if r == '-' || r == '\u2011' || r == '\'' {
 			continue
 		}
 		return false

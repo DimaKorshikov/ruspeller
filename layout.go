@@ -106,6 +106,9 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool,
 	if !opts.CheckRomanNumerals && isRomanNumeralToken(s) {
 		return layoutDecision{}
 	}
+	if isLatinInitialsOrDotAbbrev(s) {
+		return layoutDecision{}
+	}
 	if opts.IgnoreUppercase && isAllUpperLetters(s) {
 		return layoutDecision{}
 	}
@@ -123,9 +126,14 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool,
 	}
 
 	trimStr := s[:trimmedLen]
+	if isLatinInitialsOrDotAbbrev(trimStr) {
+		return layoutDecision{}
+	}
 	// Zero-Harm guard: short Latin ALL-CAPS acronyms (2..5 letters, e.g. "KFC", "BBC", "DST", "WBC", "BCG")
 	// inside normal mixed-case text must NEVER be converted to Cyrillic layout.
-	if textHasLower && len(trimStr) >= 2 && len(trimStr) <= 5 && isAllUpperLetters(trimStr) {
+	// Exception: tokens containing internal QWERTY layout punctuation (e.g. "YF,JH" -> "НАБОР",
+	// "J,EDM" -> "ОБУВЬ") are never English acronyms and MUST still be evaluated.
+	if textHasLower && len(trimStr) >= 2 && len(trimStr) <= 5 && isAllUpperLetters(trimStr) && !hasInternalQWERTYPunct(trimStr) {
 		return layoutDecision{}
 	}
 
@@ -234,6 +242,122 @@ func (e *Engine) evaluateRUToENLayoutToken(tok token, opts Options, model *unigr
 	}
 }
 
+// isLatinInitialsOrDotAbbrev detects dot-separated single-letter Latin initials and abbreviations
+// such as "C.H.", "B.C.", "U.S.A.", "P.S.", "e.g.", "i.e." so '.' is never misread as Cyrillic 'ю'.
+func isLatinInitialsOrDotAbbrev(s string) bool {
+	if len(s) < 3 || !strings.ContainsRune(s, '.') {
+		return false
+	}
+	trimmed := strings.TrimSuffix(s, ".")
+	parts := strings.Split(trimmed, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, p := range parts {
+		if len(p) != 1 || !isASCIILetter(rune(p[0])) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasInternalQWERTYPunct(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if isQWERTYLayoutPunct(rune(s[i])) {
+			return true
+		}
+	}
+	return false
+}
+
+func isHighFreqLayoutRussian(ruNorm string, model *unigramModel) bool {
+	if _, ok := commonRussianLayoutWords[ruNorm]; ok {
+		return true
+	}
+	if model != nil && model.words != nil {
+		if id, f, ok := model.words.lookup(ruNorm); ok && id != 0 && f >= 500 {
+			return true
+		}
+	}
+	return false
+}
+
+// evaluateMixedScriptLayoutToken repairs a single mid-word keyboard layout switch
+// (e.g. "Подарjxysq" -> "Подарочный") strictly when one side is pure Cyrillic, the other
+// side is pure ASCII letters/QWERTY-layout-punct of length >= 3 (never 1-2 char lookalikes),
+// and converting the ASCII segment yields a dictionary-verified Russian word (len >= 5).
+func (e *Engine) evaluateMixedScriptLayoutToken(tok token, opts Options, model *unigramModel) layoutDecision {
+	if opts.DisableLayout || opts.IgnoreLatin || model == nil || tok.Kind != tokWord {
+		return layoutDecision{}
+	}
+	s := tok.Text
+	if s == "" || hasDigit(s) || strings.ContainsAny(s, "-/+_\u2011") {
+		return layoutDecision{}
+	}
+	if opts.IgnoreUppercase && isAllUpperLetters(s) {
+		return layoutDecision{}
+	}
+	rs := []rune(s)
+	if len(rs) < 5 {
+		return layoutDecision{}
+	}
+
+	// Count Cyrillic <-> ASCII script transitions; require exactly ONE clean boundary switch.
+	isCyr := func(r rune) bool { return isCyrillicLetter(r) }
+	isAsc := func(r rune) bool { return isASCIILetter(r) || isQWERTYLayoutPunct(r) }
+
+	transitions := 0
+	prevKind := 0 // 1 = cyr, 2 = asc
+	ascCount := 0
+	cyrCount := 0
+	for _, r := range rs {
+		k := 0
+		if isCyr(r) {
+			k = 1
+			cyrCount++
+		} else if isAsc(r) {
+			k = 2
+			ascCount++
+		} else {
+			return layoutDecision{}
+		}
+		if prevKind != 0 && k != prevKind {
+			transitions++
+		}
+		prevKind = k
+	}
+	if transitions != 1 || cyrCount < 2 || ascCount < 3 {
+		return layoutDecision{}
+	}
+
+	var b strings.Builder
+	b.Grow(len(s) + ascCount)
+	for _, r := range rs {
+		if isAsc(r) && r < 128 && qwertyToJcuken[r] != 0 {
+			b.WriteRune(qwertyToJcuken[r])
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	cand := b.String()
+	norm := normalizeKey(cand)
+	if e != nil && len(e.whitelist) > 0 {
+		if _, ok := e.whitelist[normalizeKey(s)]; ok {
+			return layoutDecision{}
+		}
+	}
+	if !model.isValid(norm) {
+		return layoutDecision{}
+	}
+	return layoutDecision{
+		convert:    true,
+		strong:     true,
+		trimmedEnd: len(s),
+		converted:  preserveCase(s, strings.ToLower(cand)),
+		confidence: 0.96,
+	}
+}
+
 func isKnownLayoutRussian(ru string, model *unigramModel) bool {
 	if ru == "" {
 		return false
@@ -313,6 +437,11 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 	}
 
 	if hasLayoutPunct {
+		// When CapsLock/Shift was active for all ASCII letters (e.g. "YF,JH", "VT,TKM", "J,EDM"),
+		// normalize mapped lowercase punctuation runes (',' -> 'б') to uppercase so "YF,JH" -> "НАБОР".
+		if isAllUpperLetters(raw) {
+			ru = strings.ToUpper(ru)
+		}
 		if ruKnown {
 			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.99}
 		}
@@ -329,6 +458,12 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 
 	// Case 1: Converted Russian is a KNOWN valid Russian word
 	if ruKnown {
+		// Guard standalone 3-letter pure-ASCII tokens (e.g. "ctr" -> "сек", "gtx" -> "печ"):
+		// only treat as standalone strong EN->RU when the mapped Russian word is high-frequency
+		// (e.g. "как", "мир", "так", "дом", "что"), never a rare abbreviation like "сек".
+		if len(lowASCII) == 3 && !isHighFreqLayoutRussian(ruNorm, model) {
+			return layoutDecision{ambiguous: true, converted: ru, confidence: 0.74}
+		}
 		// If raw ASCII has zero English vowels (e.g. "ghbdtn", "vbh", "rfr", "ltlf", "crjkmrj", "nfr")
 		// or fails English phonotactics -> rock-solid EN->RU!
 		if enVowels == 0 || !enPlausible {
@@ -351,8 +486,9 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 	}
 
 	// Case 2: Converted Russian is NOT in dictionary (e.g., no model loaded yet or inflected/typo Russian word)
-	// Require VERY strong evidence so we NEVER touch unknown Latin brands!
-	if !enPlausible && enVowels == 0 && len(ruRunes) >= 3 && hasRussianVowel(ruRunes) && ruBigramScore >= 0.60 {
+	// Require VERY strong evidence (len >= 4) so standalone 3-letter Latin acronyms ("gtx", "rtx", "ssd")
+	// are NEVER turned into OOV Cyrillic!
+	if !enPlausible && enVowels == 0 && len(ruRunes) >= 4 && hasRussianVowel(ruRunes) && ruBigramScore >= 0.60 {
 		return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.92}
 	}
 	// Longer word (>= 5 chars) with terrible English phonotactics & strong Russian bigrams

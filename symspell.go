@@ -388,6 +388,13 @@ func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opt
 		return nil, 0, false
 	}
 
+	// Zero-Harm guard: short (3..4 rune) Cyrillic tokens with ZERO Russian vowels
+	// (e.g. "пвх", "бкд", "кмк", "дсп", "мдф", "гбц", "грм", "птф", "смб", "чпу")
+	// are overwhelmingly technical abbreviations/acronyms rather than typos of common words.
+	if qLen <= 4 && !hasRussianVowel(qRunes) {
+		return nil, 0, false
+	}
+
 	// Fast expressive repeat-letter collapse ("каааак" -> "как", "привееет" -> "привет").
 	// Only fires when 3+ identical consecutive runes appear AND the collapsed word is in unigrams.
 	if hasTripleRun(qRunes) {
@@ -439,9 +446,9 @@ func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opt
 		case qLen == 4:
 			maxCostD1, maxCostD2 = 0.85, 0.85
 		case qLen == 5:
-			maxCostD1, maxCostD2 = 1.00, 1.00
+			maxCostD1, maxCostD2 = 1.00, 0.95
 		case qLen == 6:
-			maxCostD1, maxCostD2 = 1.10, 1.15
+			maxCostD1, maxCostD2 = 1.10, 1.00
 		default:
 			maxCostD1, maxCostD2 = 1.25, 1.25
 		}

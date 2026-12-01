@@ -13,6 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_DIR = ROOT / "examples"
 
+MANIFEST_MODEL_VERSION = json.loads((ROOT / "model" / "manifest.json").read_text(encoding="utf-8"))["model_version"]
+
 EXPECTED_GO_OUTPUTS = {
     "01_layout_fixer": [
         "-> привет мир",
@@ -35,7 +37,7 @@ EXPECTED_GO_OUTPUTS = {
         '"синхрофазотрон"',
     ],
     "04_load_model": [
-        "Model 2026.11.",
+        f"Model {MANIFEST_MODEL_VERSION}:",
         "-> привет, хочу купить телефон и кроссовки!",
         "-> Нужен аккумулятор и монитор для RTX-4070",
         "-> купить макита и болгарка по цене 15000 руб",

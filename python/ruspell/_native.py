@@ -217,7 +217,17 @@ class NativeLib:
         global _LOADED_PID
         check_fork_safety()
         self.path = lib_path.resolve()
-        lib = ctypes.CDLL(str(self.path))
+        dll_dir_handle = None
+        if platform.system() == "Windows" and hasattr(os, "add_dll_directory"):
+            try:
+                dll_dir_handle = os.add_dll_directory(str(self.path.parent))
+            except OSError:
+                dll_dir_handle = None
+        try:
+            lib = ctypes.CDLL(str(self.path))
+        finally:
+            if dll_dir_handle is not None:
+                dll_dir_handle.close()
         if _LOADED_PID is None:
             _LOADED_PID = os.getpid()
         self._lib = lib
