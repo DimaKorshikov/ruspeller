@@ -10,6 +10,9 @@
  *     Every returned output buffer also has a trailing '\0' byte beyond *out_len for C convenience.
  *   - Engine handles (int64_t > 0) are thread-safe for concurrent fix/layout/check/batch calls.
  *     ruspell_free_engine(handle) is idempotent and safe under concurrent readers.
+ *   - ruspell_last_error() returns a thread-local diagnostic message for the most recent
+ *     ruspell_* call on the calling OS thread (cleared on the next successful call on that thread).
+ *     Always inspect the returned status code (RUSPELL_OK / RUSPELL_ERR_*) directly.
  *   - Go CGO fork safety: do NOT call any ruspell_* function in a child process after os.fork()
  *     if libruspell was already loaded in the parent process; use spawn or load after fork.
  *
@@ -66,6 +69,7 @@ int64_t ruspell_load(const char *model_dir, size_t dir_len);
 void    ruspell_free_engine(int64_t handle);
 
 /* Zero-copy overlays sharing heavy read-only model arenas (returns new handle > 0, or 0 on error) */
+int64_t ruspell_with_options(int64_t handle, uint64_t opt_flags);
 int64_t ruspell_with_whitelist(int64_t handle, const char *words_newline, size_t words_len);
 int64_t ruspell_with_whitelist_file(int64_t handle, const char *path, size_t path_len);
 int64_t ruspell_with_overrides_json(int64_t handle, const char *json_buf, size_t json_len);
@@ -130,7 +134,10 @@ int ruspell_fix_layout_batch_framed(
 
 /*
  * Streaming parallel TSV file processor in pure Go (bounded memory window, deterministic order).
+ * Writes atomically via a sibling temporary file and replaces out_path only after full success,
+ * preserving any pre-existing out_path on read/UTF-8/write errors.
  * Refuses to overwrite in_path when out_path resolves to the same file (os.SameFile).
+ * workers <= 0 selects Go default parallelism (up to min(GOMAXPROCS, 8)).
  * Writes processed row count and changed row count to out_rows/out_changed when non-NULL.
  */
 int ruspell_fix_tsv_file(

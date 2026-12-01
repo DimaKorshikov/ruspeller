@@ -2,10 +2,12 @@ package ruspell
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -1678,52 +1680,150 @@ func (e *Engine) CheckBatchWithOptions(texts []string, opts Options, workers int
 	return out
 }
 
+func writeHashUint64(h hash.Hash, v uint64) {
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], v)
+	_, _ = h.Write(b[:])
+}
+
+func writeHashBool(h hash.Hash, v bool) {
+	if v {
+		_, _ = h.Write([]byte{1})
+	} else {
+		_, _ = h.Write([]byte{0})
+	}
+}
+
+func writeHashStr(h hash.Hash, s string) {
+	writeHashUint64(h, uint64(len(s)))
+	_, _ = io.WriteString(h, s)
+}
+
 // Fingerprint returns a deterministic SHA-256 hex digest capturing the active engine version,
-// model manifest checksums, default options profile, and active whitelist/overrides layers.
-// Useful for cache invalidation in HTTP API responses and downstream batch pipelines.
+// every default Option field, model manifest metadata, canonical content digests of all loaded
+// model tables (even without a manifest or with incremental LoadTable overlays), and active
+// whitelist/overrides layers using unambiguous length-prefixed framing.
+// Safe to use as a standalone cache key in HTTP API responses and downstream batch pipelines.
 func (e *Engine) Fingerprint() string {
-	snap := e.snap.Load()
+	snap := e.loadSnapshot()
 	h := sha256.New()
-	fmt.Fprintf(h, "v=%s;abi=%d;schema=%d;profile=%s\n", Version, ABIVersion, ModelSchemaVersion, e.opts.Profile.String())
-	if snap != nil && snap.manifest != nil {
+
+	// Domain tag & engine contract
+	writeHashStr(h, "ruspell-fp-v2")
+	writeHashStr(h, Version)
+	writeHashUint64(h, uint64(ABIVersion))
+	writeHashUint64(h, uint64(ModelSchemaVersion))
+
+	// All default Options fields affecting Check/Fix behavior
+	o := e.opts
+	writeHashUint64(h, uint64(o.Profile))
+	writeHashBool(h, o.DisableLayout)
+	writeHashBool(h, o.DisableRUToENLayout)
+	writeHashBool(h, o.DisableTypos)
+	writeHashBool(h, o.DisableBigrams)
+	writeHashBool(h, o.DisableRealWordContext)
+	writeHashBool(h, o.DisableSegmentation)
+	writeHashBool(h, o.DisableSplit)
+	writeHashBool(h, o.DisableMerge)
+	writeHashBool(h, o.DisableOverrides)
+	writeHashBool(h, o.CheckDigits)
+	writeHashBool(h, o.CheckURLs)
+	writeHashBool(h, o.CheckRomanNumerals)
+	writeHashBool(h, o.IgnoreUppercase)
+	writeHashBool(h, o.IgnoreLatin)
+	writeHashBool(h, o.IgnoreCapitalization)
+	writeHashBool(h, o.FindRepeatWords)
+	writeHashBool(h, o.ByWords)
+	writeHashUint64(h, uint64(o.maxCandidates()))
+
+	// Manifest metadata (when present)
+	hasManifest := snap != nil && snap.manifest != nil
+	writeHashBool(h, hasManifest)
+	if hasManifest {
 		m := snap.manifest
-		fmt.Fprintf(h, "model=%s;min=%s\n", m.ModelVersion, m.EngineMinVersion)
-		fkeys := make([]string, 0, len(m.SHA256))
+		writeHashUint64(h, uint64(m.SchemaVersion))
+		writeHashStr(h, m.ModelVersion)
+		writeHashStr(h, m.EngineMinVersion)
+
+		fileKeys := make([]string, 0, len(m.Files))
+		for k := range m.Files {
+			fileKeys = append(fileKeys, k)
+		}
+		sort.Strings(fileKeys)
+		writeHashUint64(h, uint64(len(fileKeys)))
+		for _, k := range fileKeys {
+			writeHashStr(h, k)
+			writeHashStr(h, m.Files[k])
+		}
+
+		cntKeys := make([]string, 0, len(m.Counts))
+		for k := range m.Counts {
+			cntKeys = append(cntKeys, k)
+		}
+		sort.Strings(cntKeys)
+		writeHashUint64(h, uint64(len(cntKeys)))
+		for _, k := range cntKeys {
+			writeHashStr(h, k)
+			writeHashUint64(h, uint64(m.Counts[k]))
+		}
+
+		shaKeys := make([]string, 0, len(m.SHA256))
 		for k := range m.SHA256 {
-			fkeys = append(fkeys, k)
+			shaKeys = append(shaKeys, k)
 		}
-		sort.Strings(fkeys)
-		for _, k := range fkeys {
-			fmt.Fprintf(h, "sha:%s=%s\n", k, m.SHA256[k])
-		}
-	} else if snap != nil && snap.model != nil {
-		biCnt := 0
-		if snap.model.bigrams != nil {
-			biCnt = snap.model.bigrams.Len()
-		}
-		fmt.Fprintf(h, "unigrams=%d;valid=%d;bigrams=%d\n",
-			snap.model.unigramCnt, snap.model.totalValidCount(), biCnt)
-	}
-	if len(e.whitelist) > 0 {
-		wl := make([]string, 0, len(e.whitelist))
-		for k := range e.whitelist {
-			wl = append(wl, k)
-		}
-		sort.Strings(wl)
-		for _, w := range wl {
-			fmt.Fprintf(h, "wl:%s\n", w)
+		sort.Strings(shaKeys)
+		writeHashUint64(h, uint64(len(shaKeys)))
+		for _, k := range shaKeys {
+			writeHashStr(h, k)
+			writeHashStr(h, m.SHA256[k])
 		}
 	}
-	if len(e.overrides) > 0 {
-		okeys := make([]string, 0, len(e.overrides))
-		for k := range e.overrides {
-			okeys = append(okeys, k)
+
+	// Canonical content digests of every active model table (covers manifest-less & LoadTable overlays)
+	hasModel := snap != nil && snap.model != nil
+	writeHashBool(h, hasModel)
+	if hasModel {
+		m := snap.model
+		writeHashBool(h, m.words != nil)
+		if m.words != nil {
+			writeHashUint64(h, uint64(m.words.Len()))
+			_, _ = h.Write(m.words.contentDigest[:])
 		}
-		sort.Strings(okeys)
-		for _, k := range okeys {
-			fmt.Fprintf(h, "ov:%s=%s\n", k, e.overrides[k])
+		writeHashBool(h, m.validSet != nil)
+		if m.validSet != nil {
+			writeHashUint64(h, uint64(m.validSet.Len()))
+			_, _ = h.Write(m.validSet.contentDigest[:])
+		}
+		writeHashBool(h, m.bigrams != nil)
+		if m.bigrams != nil {
+			writeHashUint64(h, uint64(m.bigrams.Len()))
+			_, _ = h.Write(m.bigrams.contentDigest[:])
 		}
 	}
+
+	// Active whitelist layer (length-prefixed, sorted)
+	wl := make([]string, 0, len(e.whitelist))
+	for k := range e.whitelist {
+		wl = append(wl, k)
+	}
+	sort.Strings(wl)
+	writeHashUint64(h, uint64(len(wl)))
+	for _, w := range wl {
+		writeHashStr(h, w)
+	}
+
+	// Active overrides layer (length-prefixed, sorted)
+	okeys := make([]string, 0, len(e.overrides))
+	for k := range e.overrides {
+		okeys = append(okeys, k)
+	}
+	sort.Strings(okeys)
+	writeHashUint64(h, uint64(len(okeys)))
+	for _, k := range okeys {
+		writeHashStr(h, k)
+		writeHashStr(h, e.overrides[k])
+	}
+
 	return hex.EncodeToString(h.Sum(nil))
 }
 

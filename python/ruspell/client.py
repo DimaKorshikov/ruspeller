@@ -9,6 +9,7 @@ from typing import Any, Iterable, Mapping
 
 from ._native import (
     EXPECTED_ABI_VERSION,
+    MAX_C_INT,
     OPT_BY_WORDS,
     OPT_CHECK_DIGITS,
     OPT_CHECK_ROMAN_NUMERALS,
@@ -39,12 +40,92 @@ DEFAULT_FIX_BATCH_CHUNK_SIZE = 8192
 DEFAULT_LAYOUT_BATCH_CHUNK_SIZE = 16384
 
 
-def _parse_semver(v: str) -> tuple[int, int, int]:
-    core = v.strip().lstrip("vV").split("+", 1)[0].split("-", 1)[0]
-    parts = core.split(".")
-    if len(parts) != 3 or not all(p.isascii() and p.isdigit() for p in parts):
-        raise ValueError(f"invalid semver version: {v!r}")
-    return int(parts[0]), int(parts[1]), int(parts[2])
+_MAX_SEMVER_CORE_INT = (1 << 31) - 1
+
+
+def _is_ascii_digits(s: str) -> bool:
+    return bool(s) and all("0" <= ch <= "9" for ch in s)
+
+
+def _is_valid_semver_ident(s: str) -> bool:
+    return bool(s) and all(
+        ("0" <= ch <= "9") or ("A" <= ch <= "Z") or ("a" <= ch <= "z") or ch == "-"
+        for ch in s
+    )
+
+
+def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
+    """Strict SemVer 2.0.0 parser matching Go parseSemVerStrict in ruspell.go (ASCII only)."""
+    if not isinstance(v, str) or not v or v.strip() != v:
+        raise ValueError(f"invalid semver {v!r}: empty or unexpected whitespace")
+    s = v
+    if "+" in s:
+        s, build = s.split("+", 1)
+        if not build:
+            raise ValueError(f"invalid semver {v!r}: empty build metadata")
+        for ident in build.split("."):
+            if not _is_valid_semver_ident(ident):
+                raise ValueError(f"invalid semver {v!r}: bad build metadata {ident!r}")
+    pre_parts: tuple[str, ...] = ()
+    if "-" in s:
+        s, pre = s.split("-", 1)
+        if not pre:
+            raise ValueError(f"invalid semver {v!r}: empty prerelease")
+        raw_pre = pre.split(".")
+        for ident in raw_pre:
+            if not _is_valid_semver_ident(ident):
+                raise ValueError(f"invalid semver {v!r}: bad prerelease {ident!r}")
+            if _is_ascii_digits(ident) and len(ident) > 1 and ident[0] == "0":
+                raise ValueError(f"invalid semver {v!r}: numeric prerelease leading zero {ident!r}")
+        pre_parts = tuple(raw_pre)
+    parts = s.split(".")
+    if len(parts) != 3:
+        raise ValueError(f"invalid semver {v!r}: expected MAJOR.MINOR.PATCH")
+    nums: list[int] = []
+    for p in parts:
+        if not _is_ascii_digits(p):
+            raise ValueError(f"invalid semver {v!r}: non-ASCII-numeric core component {p!r}")
+        if len(p) > 1 and p[0] == "0":
+            raise ValueError(f"invalid semver {v!r}: leading zero in {p!r}")
+        val = int(p)
+        if val > _MAX_SEMVER_CORE_INT:
+            raise ValueError(f"invalid semver {v!r}: core component {p!r} exceeds 32-bit int limit")
+        nums.append(val)
+    return nums[0], nums[1], nums[2], pre_parts
+
+
+def compare_semver(a: str, b: str) -> int:
+    """SemVer 2.0.0 precedence comparison matching Go engineSatisfiesMinVersion (-1, 0, +1)."""
+    amaj, amin, apat, apre = parse_semver_strict(a)
+    bmaj, bmin, bpat, bpre = parse_semver_strict(b)
+    if (amaj, amin, apat) != (bmaj, bmin, bpat):
+        return -1 if (amaj, amin, apat) < (bmaj, bmin, bpat) else 1
+    if not apre and not bpre:
+        return 0
+    if not apre:
+        return 1
+    if not bpre:
+        return -1
+    for ai, bi in zip(apre, bpre):
+        if ai == bi:
+            continue
+        a_num, b_num = _is_ascii_digits(ai), _is_ascii_digits(bi)
+        if a_num and b_num:
+            return -1 if int(ai) < int(bi) else 1
+        if a_num != b_num:
+            return -1 if a_num else 1
+        return -1 if ai < bi else 1
+    if len(apre) != len(bpre):
+        return -1 if len(apre) < len(bpre) else 1
+    return 0
+
+
+def _normalize_workers(workers: int) -> int:
+    if isinstance(workers, bool) or not isinstance(workers, int):
+        raise TypeError(f"workers must be int, got {type(workers).__name__}")
+    if workers > 256:
+        raise ValueError(f"workers must be <= 256, got {workers}")
+    return 0 if workers <= 0 else workers
 
 
 def _encode_opt_flags(
@@ -182,12 +263,12 @@ class RuSpell:
             raise RuSpellVersionError(
                 f"Incompatible libruspell ABI {lib.abi_version} != {EXPECTED_ABI_VERSION}"
             )
-        if strict_version and _parse_semver(lib.version) != _parse_semver(PACKAGE_VERSION):
+        if strict_version and compare_semver(lib.version, PACKAGE_VERSION) != 0:
             raise RuSpellVersionError(
                 f"ruspell version mismatch: python={PACKAGE_VERSION} != libruspell={lib.version}. "
                 "Rebuild libruspell with `make build-lib`."
             )
-        if min_version is not None and _parse_semver(lib.version) < _parse_semver(min_version):
+        if min_version is not None and compare_semver(lib.version, min_version) < 0:
             raise RuSpellVersionError(
                 f"ruspell library version {lib.version} is lower than required min_version={min_version}"
             )
@@ -216,6 +297,10 @@ class RuSpell:
         self._model_dir = resolved_dir
 
         try:
+            if self._profile == "balanced":
+                nh = lib.with_options(self._handle, OPT_PROFILE_BALANCED)
+                lib.free_engine(self._handle)
+                self._handle = nh
             if whitelist_file is not None:
                 nh = lib.with_whitelist_file(self._handle, str(Path(whitelist_file)))
                 lib.free_engine(self._handle)
@@ -330,6 +415,7 @@ class RuSpell:
             "library_version": lib.version,
             "abi_version": lib.abi_version,
             "model_schema_version": int(raw.get("model_schema_version", MODEL_SCHEMA_VERSION)),
+            "profile": self._profile,
             "fingerprint": str(raw.get("fingerprint") or ""),
             "model_dir": self._model_dir,
             "model_version": (manifest or {}).get("model_version", ""),
@@ -542,10 +628,9 @@ class RuSpell:
         find_repeat_words: bool = False,
     ) -> list[str]:
         """Fix a stream/list of texts in chunked parallel Go goroutines (lossless for \\n and \\x00)."""
-        if chunk_size <= 0:
-            raise ValueError(f"chunk_size must be > 0, got {chunk_size}")
-        if workers < 0 or workers > 256:
-            raise ValueError(f"workers must be in [0..256], got {workers}")
+        if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size <= 0:
+            raise ValueError(f"chunk_size must be a positive int, got {chunk_size!r}")
+        w = _normalize_workers(workers)
         lib, h = self._require_open()
         flags = _encode_opt_flags(
             profile=profile or self._profile,
@@ -572,10 +657,10 @@ class RuSpell:
                 raise TypeError(f"batch item must be str, got {type(t).__name__}")
             chunk.append(t)
             if len(chunk) >= chunk_size:
-                out.extend(lib.fix_batch(h, chunk, flags, workers))
+                out.extend(lib.fix_batch(h, chunk, flags, w))
                 chunk.clear()
         if chunk:
-            out.extend(lib.fix_batch(h, chunk, flags, workers))
+            out.extend(lib.fix_batch(h, chunk, flags, w))
         return out
 
     def fix_layout_batch(
@@ -586,10 +671,9 @@ class RuSpell:
         workers: int = 0,
     ) -> list[str]:
         """Fix EN↔RU keyboard layout across an iterable of texts in chunked parallel Go goroutines."""
-        if chunk_size <= 0:
-            raise ValueError(f"chunk_size must be > 0, got {chunk_size}")
-        if workers < 0 or workers > 256:
-            raise ValueError(f"workers must be in [0..256], got {workers}")
+        if isinstance(chunk_size, bool) or not isinstance(chunk_size, int) or chunk_size <= 0:
+            raise ValueError(f"chunk_size must be a positive int, got {chunk_size!r}")
+        w = _normalize_workers(workers)
         lib, h = self._require_open()
         out: list[str] = []
         chunk: list[str] = []
@@ -598,10 +682,10 @@ class RuSpell:
                 raise TypeError(f"batch item must be str, got {type(t).__name__}")
             chunk.append(t)
             if len(chunk) >= chunk_size:
-                out.extend(lib.fix_layout_batch(h, chunk, workers))
+                out.extend(lib.fix_layout_batch(h, chunk, w))
                 chunk.clear()
         if chunk:
-            out.extend(lib.fix_layout_batch(h, chunk, workers))
+            out.extend(lib.fix_layout_batch(h, chunk, w))
         return out
 
     def fix_tsv(
@@ -630,10 +714,9 @@ class RuSpell:
         find_repeat_words: bool = False,
     ) -> dict[str, int]:
         """Process a TSV file end-to-end in Go with bounded memory and deterministic line order."""
-        if col < 0:
-            raise ValueError(f"col must be >= 0, got {col}")
-        if workers < 0 or workers > 256:
-            raise ValueError(f"workers must be in [0..256], got {workers}")
+        if isinstance(col, bool) or not isinstance(col, int) or col < 0 or col > MAX_C_INT:
+            raise ValueError(f"col must be an int in [0..{MAX_C_INT}], got {col!r}")
+        w = _normalize_workers(workers)
         lib, h = self._require_open()
         flags = _encode_opt_flags(
             profile=profile or self._profile,
@@ -659,6 +742,6 @@ class RuSpell:
             str(Path(out_path)),
             col=col,
             opt_flags=flags,
-            workers=workers,
+            workers=w,
             keep_orig=keep_orig,
         )

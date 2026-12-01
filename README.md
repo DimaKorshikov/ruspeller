@@ -29,7 +29,7 @@ Go (stdlib, 0 зависимостей) · стабильный C-ABI (`ABI=1`) 
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<p><sub>42.5 МиБ RSS после загрузки · RUSpellRU F1 60.5% (P 78.6%, порча 0.21%) · MultidomainGold F1 49.4% (порча 0.475%) · Python fix_batch 1.27M слов/с · WASM thin 0.85 МиБ gzip</sub></p>
+<p><sub>42.5 МиБ RSS после загрузки · RUSpellRU F1 60.5% (P 78.6%, порча 0.21%) · MultidomainGold F1 49.4% (порча 0.475%) · Python fix_batch 1.41M слов/с · WASM thin 0.85 МиБ gzip</sub></p>
 
 </div>
 
@@ -48,7 +48,7 @@ Go (stdlib, 0 зависимостей) · стабильный C-ABI (`ABI=1`) 
 | Разорванные слова | не склеивает или портит соседние предлоги | `в ме сте` → вместе, `кого нибудь` → кого-нибудь, `по тому что` → потому что |
 | Контекст по биграммам | не различает падежи и числовые единицы | `лампа 60 ват` → 60 ватт (сохраняет `купить вату`), `много фотографи` → фотографий |
 | Бренды, составные слова, ударения | `KFC` → ЛАС, `автомойка` → авто мойка, `приве́т` → привел́т | защищает бренды, `RTX-4070`, `автомойка`, `самоочистки`, `он метал копье`, ударения |
-| Ресурсы (Go / Python / WASM) | 125–511 МиБ пик RSS, 27–73k слов/с в Python | 42.5 МиБ RSS, 208k слов/с (1 поток Go), 1.27M слов/с (`fix_batch` Python), WASM 0.85 МиБ gzip |
+| Ресурсы (Go / Python / WASM) | 125–511 МиБ пик RSS, 27–73k слов/с в Python | 42.5 МиБ RSS, 208k слов/с (1 поток Go), 1.41M слов/с (`fix_batch` Python), WASM 0.85 МиБ gzip |
 
 ---
 
@@ -115,8 +115,8 @@ Go (stdlib, 0 зависимостей) · стабильный C-ABI (`ABI=1`) 
 - контрольный набор `tests/golden/golden_layout.tsv`: `EN→RU` 22/22 (100.0%), консервативный `RU→EN` 4/4 (100.0%); отложенный срез: `EN→RU` 51/60 (85.0%), консервативный `RU→EN` 1/20 (5.0%);
 - **только `FixLayout`** на 2 020 чистых строках: изменено 0 строк (0.000%, верхняя 95%-я граница Clopper-Pearson 0.148%), скорость 770 985 слов/с;
 - **полный `Fix` (`Safe`)** на тех же 2 020 чистых строках (42 965 токенов оценщика): 206/42 965 (0.479%);
-- **Python `fix_batch` (`ctypes`, 50 000 строк / 700k слов):** `1 270 784 слов/с` (`90.8k строк/с` при `chunk_size=8192`) против `49 043 слов/с` в одиночном цикле; `fix_layout_batch` — `3 791 474 слов/с`;
-- **WebAssembly в браузерном Web Worker (Chromium):** `ruspell-thin.wasm` — 0.85 МиБ gzip-9, старт 42 мс, первый ответ `FixLayout` 8.3 мс, память 25.8 МиБ; `ruspell-core.wasm` — 1.05 МиБ gzip-9 (подгрузка полной 4-слойной модели `4.82 МиБ` занимает 7.1 с и 222 МиБ линейной памяти WASM — для мобильных вкладок лучше передавать только `unigrams` или использовать серверный API).
+- **Python `fix_batch` (`ctypes`, 50 000 строк / 510k слов):** `1 410 397 слов/с` (`138.3k строк/с` при `chunk_size=8192`) против `26 987 слов/с` в одиночном цикле; `fix_layout_batch` — `3 536 400 слов/с`;
+- **WebAssembly в браузерном Web Worker (Chromium):** `ruspell-thin.wasm` — 0.85 МиБ gzip-9, старт 40 мс, первый ответ `FixLayout` 7.5 мс, память 25.8 МиБ; `ruspell-core.wasm` — 1.07 МиБ gzip-9 (подгрузка полной 4-слойной модели `4.82 МиБ` занимает 10.3 с и 186.1 МиБ линейной памяти WASM — для мобильных вкладок лучше передавать только `unigrams` или использовать серверный API).
 
 Полные таблицы с исходными счётчиками, очищенный срез `RUSpellRU` без пересечения с `train` (2 004 пары), срез `RuSpellGold` (53.5% F1 в `Safe`), контрольные суммы SHA-256 датасетов и внешние ориентиры (`Яндекс.Спеллер`, `SAGE FredT5`, `GPT-4`) лежат в [benchmarks/RESULTS.md](benchmarks/RESULTS.md) и [benchmarks/results.json](benchmarks/results.json).
 
@@ -199,7 +199,7 @@ with RuSpell(min_version="0.3.0", strict_version=True) as base:
         print(sp.fix("ghbdtn, купитьтелефон и ушм макита 60 ват"))
         # привет, купить телефон и болгарка макита 60 ватт
 
-        # Пакетная обработка в параллельных горутинах Go (1.27M слов/с на 50k строк)
+        # Пакетная обработка в параллельных горутинах Go (1.41M слов/с на 50k строк)
         fixed = sp.fix_batch(["купитьтелефон", "ктото изза дождя"], chunk_size=8192)
 
         # Потоковая обработка больших TSV-файлов целиком в Go
@@ -211,7 +211,7 @@ with RuSpell(min_version="0.3.0", strict_version=True) as base:
 ### Стабильный C-ABI (`capi/libruspell.h`) и WebAssembly (`cmd/ruspell-wasm`)
 
 - **C-ABI (`ABI=1`):** публичный заголовок [capi/libruspell.h](capi/libruspell.h) принимает явные длины буферов `(ptr, len)` (без потери встроенных нулевых байтов `\0`), освобождает память через `ruspell_free_str()` и проверяется тестом настоящего C-потребителя (`make test-capi`).
-- **WebAssembly:** `make build-wasm` собирает два профиля — `bin/ruspell-thin.wasm` (`0.85 МиБ` gzip-9, раскладка и защита слов) и `bin/ruspell-core.wasm` (`1.05 МиБ` gzip-9, загрузка таблиц по запросу в Web Worker). Подробнее в [cmd/ruspell-wasm/README.md](cmd/ruspell-wasm/README.md).
+- **WebAssembly:** `make build-wasm` собирает два профиля — `bin/ruspell-thin.wasm` (`0.85 МиБ` gzip-9, раскладка и защита слов) и `bin/ruspell-core.wasm` (`1.07 МиБ` gzip-9, загрузка таблиц по запросу в Web Worker). Подробнее в [cmd/ruspell-wasm/README.md](cmd/ruspell-wasm/README.md).
 
 ### Потоковый CLI (`cmd/ruspell`)
 
@@ -278,7 +278,7 @@ ruspeller/
 ├── lm_bigram.go           # 48-битная биграммная таблица (5 байт/пара, 0 alloc), Stupid Backoff
 ├── segment.go             # Разделение 1→2, дефисы по словарю, склейка 2→1 и 3→1
 ├── ruspell.go             # Engine, снимки (model, manifest), LoadFS/LoadTable, FixBatch, Fingerprint
-├── capi/                  # Стабильный C-ABI (ABI=1): libruspell.h, capi.go, capi_consumer_test.c
+├── capi/                  # Стабильный C-ABI (ABI=1): libruspell.h, capi.go
 ├── python/ruspell/        # Python-пакет (ctypes, 0 deps, _LOADED_PID fork guard, framed batch)
 ├── cmd/ruspell/           # Потоковый CLI: fix, layout, check --json, tsv --workers N, info, version
 ├── cmd/ruspell-wasm/      # Профили WebAssembly: ruspell-thin.wasm и ruspell-core.wasm
@@ -287,7 +287,7 @@ ruspeller/
 ├── examples/              # 7 проверяемых примеров (5 Go + 2 Python) и 2 Colab-тетрадки notebooks/
 ├── benchmarks/            # eval_ruspell, compare_models.py (v2.0), render_charts.py, RESULTS.md
 ├── tools/                 # build_model.py, update_manifest.py и release_check.py
-└── tests/                 # tests/golden/, test_python_api.py, test_wasm.py, test_manifest_tools.py, test_examples.py
+└── tests/                 # tests/golden/, capi_consumer_test.c, test_python_api.py, test_wasm.py, test_packaging.py, test_examples.py
 ```
 
 </details>

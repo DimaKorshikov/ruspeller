@@ -44,13 +44,13 @@ class TestWasmProfiles(unittest.TestCase):
         cls.core_wasm = BIN_DIR / "ruspell-core.wasm"
         env = {**os.environ, "GOOS": "js", "GOARCH": "wasm"}
         subprocess.run(
-            [cls.go_bin, "build", "-tags", "wasm_thin", "-ldflags=-s -w", "-o", str(cls.thin_wasm), "./cmd/ruspell-wasm"],
+            [cls.go_bin, "build", "-trimpath", "-buildvcs=false", "-tags", "wasm_thin", "-ldflags=-s -w", "-o", str(cls.thin_wasm), "./cmd/ruspell-wasm"],
             cwd=ROOT,
             env=env,
             check=True,
         )
         subprocess.run(
-            [cls.go_bin, "build", "-ldflags=-s -w", "-o", str(cls.core_wasm), "./cmd/ruspell-wasm"],
+            [cls.go_bin, "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", str(cls.core_wasm), "./cmd/ruspell-wasm"],
             cwd=ROOT,
             env=env,
             check=True,
@@ -61,6 +61,12 @@ class TestWasmProfiles(unittest.TestCase):
         self.assertTrue(self.core_wasm.is_file())
         # Thin profile MUST be smaller than core profile
         self.assertLess(self.thin_wasm.stat().st_size, self.core_wasm.stat().st_size)
+
+    def test_wasm_binaries_hygiene_no_checkout_path(self) -> None:
+        for artifact in (self.thin_wasm, self.core_wasm):
+            raw = artifact.read_bytes()
+            self.assertNotIn(str(ROOT).encode("utf-8"), raw, f"absolute repo path leaked into {artifact}")
+            self.assertNotIn(b"/home/", raw, f"/home/ build path leaked into {artifact}")
 
     def test_thin_and_core_wasm_in_nodejs(self) -> None:
         if not self.node_bin:
@@ -125,6 +131,46 @@ async function boot(wasmFile) {
       throw new Error(`JS UTF-16 slice mismatch: slice(${c.utf16_pos},${c.utf16_pos + c.utf16_len})=${JSON.stringify(sliced)} != ${JSON.stringify(c.word)}`);
     }
   }
+
+  // P1 #1 regression: JSON-like text strings MUST be processed verbatim, never treated as options JSON!
+  for (const literal of ["{}", '{"id":1}', '{"text":"купитьтелефон"}']) {
+    const rf = JSON.parse(globalThis.ruspellCall("fix", literal));
+    const wantLit = literal === '{"text":"купитьтелефон"}' ? '{"text":"купить телефон"}' : literal;
+    if (!rf.ok || rf.data !== wantLit) {
+      throw new Error(`JSON-like fix literal failed for ${literal}: got ${JSON.stringify(rf)}`);
+    }
+    const rc = JSON.parse(globalThis.ruspellCall("check", literal));
+    if (!rc.ok || rc.data.original !== literal || rc.data.corrected !== wantLit) {
+      throw new Error(`JSON-like check literal failed for ${literal}: got ${JSON.stringify(rc)}`);
+    }
+  }
+
+  // Typed options via 3rd object argument OR explicit JS request object
+  const opt3 = JSON.parse(globalThis.ruspellCall("fix", "лампа 60 ват", { by_words: true }));
+  if (!opt3.ok || opt3.data !== "лампа 60 ват") {
+    throw new Error("3rd-arg options object failed: " + JSON.stringify(opt3));
+  }
+  const optObj = JSON.parse(globalThis.ruspellCall("fix", { text: "лампа 60 ват", by_words: true }));
+  if (!optObj.ok || optObj.data !== "лампа 60 ват") {
+    throw new Error("request object failed: " + JSON.stringify(optObj));
+  }
+
+  // P1 #4 regression: invalid argument types (ArrayBuffer) and oversize payloads MUST return JSON errors
+  // without crashing the Go WASM runtime in the Worker!
+  const badBuf = new ArrayBuffer(16);
+  const badLoad = JSON.parse(globalThis.ruspellLoadTable("bigrams.tsv.gz", badBuf));
+  if (badLoad.ok) throw new Error("expected error for ArrayBuffer in ruspellLoadTable");
+  const badInit = JSON.parse(globalThis.ruspellInit({ "unigrams.tsv.gz": badBuf }));
+  if (badInit.ok) throw new Error("expected error for ArrayBuffer in ruspellInit");
+  const oversize = JSON.parse(globalThis.ruspellInit({ "unigrams.tsv.gz": new Uint8Array(33 * 1024 * 1024) }));
+  if (oversize.ok) throw new Error("expected error for >32 MiB payload in ruspellInit");
+
+  // Confirm Go WASM runtime survived all invalid calls and still works cleanly
+  const afterErr = JSON.parse(globalThis.ruspellCall("fix", "купитьтелефон"));
+  if (!afterErr.ok || afterErr.data !== "купить телефон") {
+    throw new Error("WASM runtime did not survive bad argument calls: " + JSON.stringify(afterErr));
+  }
+
   console.log(JSON.stringify({
     ok: true,
     version: globalThis.ruspellVersion(),

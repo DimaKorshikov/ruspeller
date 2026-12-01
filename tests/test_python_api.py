@@ -4,6 +4,8 @@ from __future__ import annotations
 import gzip
 import multiprocessing
 import os
+import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,12 @@ from ruspell import (  # noqa: E402
     RuSpellError,
     RuSpellVersionError,
 )
+from ruspell._native import (  # noqa: E402
+    MAX_C_INT,
+    MAX_SINGLE_INPUT_BYTES,
+    encode_framed_batch,
+)
+from ruspell.client import compare_semver, parse_semver_strict  # noqa: E402
 
 
 def _spawn_worker_fix(args: tuple[str, str, str]) -> str:
@@ -240,6 +248,124 @@ else:
         with ProcessPoolExecutor(max_workers=2, mp_context=ctx) as pool:
             res = list(pool.map(_spawn_worker_fix, tasks))
         self.assertEqual(res, ["привет, купить телефон", "лампа 60 ватт и кто-то"])
+
+    def test_fingerprint_distinguishes_profiles_and_delimiter_overrides(self) -> None:
+        with RuSpell(ROOT / "model", profile="balanced") as bal:
+            self.assertEqual(bal.profile, "balanced")
+            self.assertEqual(bal.version_info()["profile"], "balanced")
+            self.assertNotEqual(bal.fingerprint, self.sp.fingerprint)
+            with bal.with_whitelist(["брендотест"]) as bal_wl, self.sp.with_whitelist(["брендотест"]) as safe_wl:
+                self.assertNotEqual(bal_wl.fingerprint, safe_wl.fingerprint)
+
+        with self.sp.with_overrides({"слово": "один\nov:тест=два"}) as ov1, self.sp.with_overrides(
+            {"слово": "один", "тест": "два"}
+        ) as ov2:
+            self.assertNotEqual(ov1.fingerprint, ov2.fingerprint)
+
+    def test_semver_strict_precedence_and_prerelease_enforcement(self) -> None:
+        ordered = [
+            "0.3.0-alpha",
+            "0.3.0-alpha.1",
+            "0.3.0-alpha.beta",
+            "0.3.0-beta",
+            "0.3.0-beta.2",
+            "0.3.0-beta.11",
+            "0.3.0-rc.1",
+            "0.3.0-rc.2",
+            "0.3.0-rc.10",
+            "0.3.0",
+            "0.3.1",
+        ]
+        for i in range(len(ordered)):
+            self.assertEqual(compare_semver(ordered[i], ordered[i]), 0)
+            for j in range(i + 1, len(ordered)):
+                self.assertEqual(compare_semver(ordered[i], ordered[j]), -1, f"{ordered[i]} < {ordered[j]}")
+                self.assertEqual(compare_semver(ordered[j], ordered[i]), 1, f"{ordered[j]} > {ordered[i]}")
+
+        self.assertEqual(compare_semver("0.3.0+build.1", "0.3.0+build.2"), 0)
+        self.assertEqual(compare_semver("0.3.0+01", "0.3.0"), 0)
+
+        for bad in (
+            "",
+            " 0.3.0",
+            "v0.3.0",
+            "0.03.0",
+            "0.3",
+            "0.3.0-",
+            "0.3.0+",
+            "0.3.0-rc.01",
+            "0.3.0-rc..1",
+            "0.3.0+a..b",
+            "0.3.0-ä",
+        ):
+            with self.assertRaises(ValueError, msg=f"expected ValueError for {bad!r}"):
+                parse_semver_strict(bad)
+
+        # Prerelease native library MUST NOT satisfy release min_version or strict_version
+        class _FakePreLib:
+            abi_version = ABI_VERSION
+            version = "0.3.0-rc.1"
+
+        with self.assertRaises(RuSpellVersionError):
+            RuSpell("none", min_version="0.3.0", _native=_FakePreLib())  # type: ignore[arg-type]
+        with self.assertRaises(RuSpellVersionError):
+            RuSpell("none", strict_version=True, _native=_FakePreLib())  # type: ignore[arg-type]
+
+        with RuSpell("none", min_version="0.3.0-rc.1") as ok_pre:
+            self.assertEqual(ok_pre.fix_layout("ghbdtn"), "привет")
+
+    def test_fix_tsv_preserves_existing_output_on_late_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            in_bad = tmp_path / "late_bad_utf8.tsv"
+            out_tsv = tmp_path / "existing_out.tsv"
+            sentinel = "PREVIOUS_VALID_OUTPUT_LINE\n"
+            out_tsv.write_text(sentinel, encoding="utf-8")
+
+            good_lines = [f"{i:04d}\tкупитьтелефон\n".encode("utf-8") for i in range(100)]
+            bad_line = b"0100\t\xff\xfeinvalid_utf8\n"
+            in_bad.write_bytes(b"".join(good_lines) + bad_line)
+
+            for w in (1, 4):
+                with self.assertRaises(ValueError):
+                    self.sp.fix_tsv(in_bad, out_tsv, col=1, workers=w)
+                self.assertEqual(
+                    out_tsv.read_text(encoding="utf-8"),
+                    sentinel,
+                    f"existing output was corrupted on failed fix_tsv (workers={w})",
+                )
+                leftovers = list(tmp_path.glob(".ruspell-tsv-*.tmp"))
+                self.assertEqual(leftovers, [], f"temp file leaked after failed fix_tsv (workers={w})")
+
+    def test_batch_and_tsv_boundary_checks(self) -> None:
+        # workers <= 0 uses auto parallelism cleanly
+        self.assertEqual(self.sp.fix_batch(["ghbdtn"], workers=-1), ["привет"])
+        self.assertEqual(self.sp.fix_layout_batch(["ghbdtn"], workers=-5), ["привет"])
+        with self.assertRaises(ValueError):
+            self.sp.fix_batch(["a"], workers=257)
+        with self.assertRaises(ValueError):
+            self.sp.fix_tsv("in.tsv", "out.tsv", col=MAX_C_INT + 1)
+        with self.assertRaises(ValueError):
+            self.sp.fix_tsv("in.tsv", "out.tsv", col=-1)
+        with self.assertRaises(ValueError):
+            encode_framed_batch(["x" * (MAX_SINGLE_INPUT_BYTES + 1)])
+
+    def test_native_shared_library_hygiene_no_main_no_checkout_path(self) -> None:
+        lib_path = ruspell.find_shared_library()
+        self.assertIsNotNone(lib_path)
+        assert lib_path is not None
+        raw = lib_path.read_bytes()
+        self.assertNotIn(str(ROOT).encode("utf-8"), raw, f"absolute repo path leaked into {lib_path}")
+        self.assertNotIn(b"/home/", raw, f"/home/ build path leaked into {lib_path}")
+        if platform.system() == "Linux" and shutil.which("nm"):
+            proc = subprocess.run(
+                ["nm", "-D", "--defined-only", str(lib_path)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            exported_syms = {line.split()[-1] for line in proc.stdout.splitlines() if line.strip()}
+            self.assertNotIn("main", exported_syms, f"unexpected 'main' symbol exported by {lib_path}")
 
 
 if __name__ == "__main__":

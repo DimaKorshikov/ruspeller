@@ -838,5 +838,35 @@
       "historical_env": "Python 3.12.3 / SWIG",
       "note": "Historical env status: SWIG AssertionError on Python 3.12 (published SAGE ref: RUSpellRU F1 36.9, MultidomainGold F1 28.0)"
     }
-  ]
+  ],
+  "v030_bindings_and_wasm": {
+    "python_batch": {
+      "lines": 50000,
+      "words": 510000,
+      "chunk_size": 8192,
+      "single_loop_words_per_sec": 26987,
+      "fix_batch_words_per_sec": 1410397,
+      "fix_batch_lines_per_sec": 138274,
+      "fix_layout_batch_words_per_sec": 3536400
+    },
+    "wasm_artifacts": {
+      "thin_raw_bytes": 3149567,
+      "thin_gzip9_bytes": 891493,
+      "thin_gzip9_mib": 0.85,
+      "core_raw_bytes": 4019745,
+      "core_gzip9_bytes": 1117297,
+      "core_gzip9_mib": 1.07,
+      "model_files_mib": 4.82
+    },
+    "wasm_chromium_worker": {
+      "thin_ok": true,
+      "thin_boot_ms": 39.7,
+      "thin_first_fix_layout_ms": 7.5,
+      "thin_linear_mem_mib": 25.8,
+      "core_ok": true,
+      "core_boot_ms": 40.9,
+      "core_full_model_load_s": 10.3,
+      "core_linear_mem_mib": 186.1
+    }
+  }
 }

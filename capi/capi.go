@@ -3,13 +3,40 @@
 //
 // Build:
 //
-//	go build -buildmode=c-shared -ldflags="-s -w" -o python/ruspell/libruspell.so ./capi
+//	go build -trimpath -buildmode=c-shared -ldflags="-s -w" -o python/ruspell/libruspell.so ./capi
 package main
 
 /*
 #include <stdlib.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
+
+#if defined(_MSC_VER)
+#define RUSPELL_TLS __declspec(thread)
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define RUSPELL_TLS _Thread_local
+#else
+#define RUSPELL_TLS __thread
+#endif
+
+static RUSPELL_TLS char ruspell_tls_err[1024];
+
+static void ruspell_set_tls_err(const char *msg, size_t n) {
+    if (msg == NULL || n == 0) {
+        ruspell_tls_err[0] = '\0';
+        return;
+    }
+    if (n >= sizeof(ruspell_tls_err)) {
+        n = sizeof(ruspell_tls_err) - 1;
+    }
+    memcpy(ruspell_tls_err, msg, n);
+    ruspell_tls_err[n] = '\0';
+}
+
+static const char *ruspell_get_tls_err(void) {
+    return ruspell_tls_err;
+}
 */
 import "C"
 
@@ -23,6 +50,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -72,19 +100,20 @@ var (
 	handlesMu sync.RWMutex
 	handles   = map[int64]*ruspell.Engine{}
 	nextID    int64
-
-	lastErrMu sync.Mutex
-	lastErr   string
 )
 
 func setErr(err error) {
-	lastErrMu.Lock()
-	if err != nil {
-		lastErr = err.Error()
-	} else {
-		lastErr = ""
+	if err == nil {
+		C.ruspell_set_tls_err(nil, 0)
+		return
 	}
-	lastErrMu.Unlock()
+	s := err.Error()
+	if len(s) == 0 {
+		C.ruspell_set_tls_err(nil, 0)
+		return
+	}
+	b := []byte(s)
+	C.ruspell_set_tls_err((*C.char)(unsafe.Pointer(&b[0])), C.size_t(len(b)))
 }
 
 func registerEngine(eng *ruspell.Engine) int64 {
@@ -297,10 +326,7 @@ func ruspell_version() *C.char {
 
 //export ruspell_last_error
 func ruspell_last_error() *C.char {
-	lastErrMu.Lock()
-	s := lastErr
-	lastErrMu.Unlock()
-	return C.CString(s)
+	return C.CString(C.GoString(C.ruspell_get_tls_err()))
 }
 
 //export ruspell_free_str
@@ -340,6 +366,23 @@ func ruspell_free_engine(handle C.int64_t) {
 	handlesMu.Lock()
 	delete(handles, id)
 	handlesMu.Unlock()
+}
+
+//export ruspell_with_options
+func ruspell_with_options(handle C.int64_t, optFlags C.uint64_t) C.int64_t {
+	eng := lookupEngine(int64(handle))
+	if eng == nil {
+		setErr(errors.New("invalid ruspell handle"))
+		return 0
+	}
+	opts, err := optionsFromFlags(uint64(optFlags))
+	if err != nil {
+		setErr(err)
+		return 0
+	}
+	cloned := eng.WithOptions(opts)
+	setErr(nil)
+	return C.int64_t(registerEngine(cloned))
 }
 
 //export ruspell_with_whitelist
@@ -568,11 +611,12 @@ func decodeFramedStrings(raw []byte) ([]string, int) {
 		setErr(errors.New("framed batch buffer too short (missing uint32 item count)"))
 		return nil, statusInvalidArg
 	}
-	cnt := int(binary.LittleEndian.Uint32(raw[:4]))
-	if cnt < 0 || cnt > maxBatchItems {
-		setErr(fmt.Errorf("framed batch item count %d exceeds limit %d", cnt, maxBatchItems))
+	cntU := uint64(binary.LittleEndian.Uint32(raw[:4]))
+	if cntU > uint64(maxBatchItems) {
+		setErr(fmt.Errorf("framed batch item count %d exceeds limit %d", cntU, maxBatchItems))
 		return nil, statusInvalidArg
 	}
+	cnt := int(cntU)
 	items := make([]string, cnt)
 	pos := 4
 	for i := 0; i < cnt; i++ {
@@ -580,9 +624,14 @@ func decodeFramedStrings(raw []byte) ([]string, int) {
 			setErr(fmt.Errorf("framed batch truncated at item %d length header", i))
 			return nil, statusInvalidArg
 		}
-		n := int(binary.LittleEndian.Uint32(raw[pos : pos+4]))
+		nU := uint64(binary.LittleEndian.Uint32(raw[pos : pos+4]))
 		pos += 4
-		if n < 0 || n > len(raw)-pos {
+		if nU > uint64(maxSingleInputBytes) {
+			setErr(fmt.Errorf("framed batch item %d length %d exceeds single-item limit %d", i, nU, maxSingleInputBytes))
+			return nil, statusInvalidArg
+		}
+		n := int(nU)
+		if n > len(raw)-pos {
 			setErr(fmt.Errorf("framed batch truncated at item %d payload (need %d, have %d)", i, n, len(raw)-pos))
 			return nil, statusInvalidArg
 		}
@@ -645,8 +694,8 @@ func ruspell_fix_batch_framed(
 		setErr(err)
 		return statusInvalidArg
 	}
-	if int(workers) < 0 || int(workers) > maxWorkersCap {
-		setErr(fmt.Errorf("workers must be in [0..%d], got %d", maxWorkersCap, int(workers)))
+	if int(workers) > maxWorkersCap {
+		setErr(fmt.Errorf("workers must be <= %d, got %d", maxWorkersCap, int(workers)))
 		return statusInvalidArg
 	}
 	raw, st := readInputBytes(framedIn, inLen, maxBatchInputBytes)
@@ -682,8 +731,8 @@ func ruspell_fix_layout_batch_framed(
 		setErr(errors.New("invalid ruspell handle"))
 		return statusInvalidHandle
 	}
-	if int(workers) < 0 || int(workers) > maxWorkersCap {
-		setErr(fmt.Errorf("workers must be in [0..%d], got %d", maxWorkersCap, int(workers)))
+	if int(workers) > maxWorkersCap {
+		setErr(fmt.Errorf("workers must be <= %d, got %d", maxWorkersCap, int(workers)))
 		return statusInvalidArg
 	}
 	raw, st := readInputBytes(framedIn, inLen, maxBatchInputBytes)
@@ -794,8 +843,8 @@ func ruspell_fix_tsv_file(
 		setErr(fmt.Errorf("col must be >= 0, got %d", int(col)))
 		return statusInvalidArg
 	}
-	if int(workers) < 0 || int(workers) > maxWorkersCap {
-		setErr(fmt.Errorf("workers must be in [0..%d], got %d", maxWorkersCap, int(workers)))
+	if int(workers) > maxWorkersCap {
+		setErr(fmt.Errorf("workers must be <= %d, got %d", maxWorkersCap, int(workers)))
 		return statusInvalidArg
 	}
 	inP, st := readPathArg(inPath, inLen)
@@ -822,19 +871,57 @@ func ruspell_fix_tsv_file(
 		setErr(fmt.Errorf("input path %q is a directory", inP))
 		return statusInvalidArg
 	}
+	outPerm := os.FileMode(0o644)
 	if outInfo, err := os.Stat(outP); err == nil {
+		if outInfo.IsDir() {
+			setErr(fmt.Errorf("output path %q is a directory", outP))
+			return statusInvalidArg
+		}
 		if os.SameFile(inInfo, outInfo) {
 			setErr(fmt.Errorf("refusing to overwrite input file in place: %q", outP))
 			return statusInvalidArg
 		}
+		outPerm = outInfo.Mode().Perm()
 	}
 
-	outFile, err := os.Create(outP)
+	outDir := filepath.Dir(outP)
+	outFile, err := os.CreateTemp(outDir, ".ruspell-tsv-*.tmp")
 	if err != nil {
 		setErr(err)
 		return statusIOErr
 	}
-	defer outFile.Close()
+	tmpPath := outFile.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = outFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	_ = outFile.Chmod(outPerm)
+
+	commitTemp := func() int {
+		if cerr := outFile.Close(); cerr != nil {
+			setErr(cerr)
+			return statusIOErr
+		}
+		if outInfo, serr := os.Stat(outP); serr == nil {
+			if outInfo.IsDir() {
+				setErr(fmt.Errorf("output path %q is a directory", outP))
+				return statusInvalidArg
+			}
+			if os.SameFile(inInfo, outInfo) {
+				setErr(fmt.Errorf("refusing to overwrite input file in place: %q", outP))
+				return statusInvalidArg
+			}
+		}
+		if rerr := os.Rename(tmpPath, outP); rerr != nil {
+			setErr(rerr)
+			return statusIOErr
+		}
+		committed = true
+		return statusOK
+	}
 
 	wCount := int(workers)
 	if wCount <= 0 {
@@ -861,7 +948,6 @@ func ruspell_fix_tsv_file(
 				break
 			}
 			if rerr != nil {
-				_ = bw.Flush()
 				setErr(rerr)
 				if strings.Contains(rerr.Error(), "UTF-8") {
 					return statusUTF8Err
@@ -888,6 +974,9 @@ func ruspell_fix_tsv_file(
 		if ferr := bw.Flush(); ferr != nil {
 			setErr(ferr)
 			return statusIOErr
+		}
+		if cst := commitTemp(); cst != statusOK {
+			return C.int(cst)
 		}
 		if outRows != nil {
 			*outRows = C.int64_t(rowsCount)
@@ -1040,7 +1129,6 @@ func ruspell_fix_tsv_file(
 	rErr := readErr
 	readErrMu.Unlock()
 	if rErr != nil {
-		_ = bw.Flush()
 		setErr(rErr)
 		if strings.Contains(rErr.Error(), "UTF-8") {
 			return statusUTF8Err
@@ -1050,6 +1138,9 @@ func ruspell_fix_tsv_file(
 	if ferr := bw.Flush(); ferr != nil {
 		setErr(ferr)
 		return statusIOErr
+	}
+	if cst := commitTemp(); cst != statusOK {
+		return C.int(cst)
 	}
 	if outRows != nil {
 		*outRows = C.int64_t(rowsCount)

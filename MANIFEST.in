@@ -4,6 +4,7 @@ include README.md
 include CHANGELOG.md
 include go.mod
 include *.go
+exclude *_test.go
 include capi/capi.go
 include capi/libruspell.h
 include model/manifest.json

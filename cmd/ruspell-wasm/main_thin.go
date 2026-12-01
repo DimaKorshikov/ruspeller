@@ -5,7 +5,7 @@
 //
 // Build:
 //
-//	GOOS=js GOARCH=wasm go build -tags wasm_thin -ldflags="-s -w" -o bin/ruspell-thin.wasm ./cmd/ruspell-wasm
+//	GOOS=js GOARCH=wasm go build -trimpath -tags wasm_thin -ldflags="-s -w" -o bin/ruspell-thin.wasm ./cmd/ruspell-wasm
 package main
 
 import (
@@ -37,21 +37,17 @@ func main() {
 	}))
 
 	js.Global().Set("ruspellFixLayout", js.FuncOf(func(this js.Value, args []js.Value) any {
-		if len(args) < 1 {
-			return jsonResp(false, nil, "expected text argument")
+		if len(args) < 1 || args[0].Type() != js.TypeString {
+			return jsonResp(false, nil, "expected string text argument")
 		}
 		return jsonResp(true, eng.FixLayout(args[0].String()), "")
 	}))
 
 	js.Global().Set("ruspellCall", js.FuncOf(func(this js.Value, args []js.Value) any {
-		if len(args) < 1 {
-			return jsonResp(false, nil, "expected (method, payload)")
+		if len(args) < 1 || args[0].Type() != js.TypeString {
+			return jsonResp(false, nil, "expected (method: string, payload)")
 		}
 		method := args[0].String()
-		payload := ""
-		if len(args) >= 2 {
-			payload = args[1].String()
-		}
 		switch method {
 		case "version":
 			return jsonResp(true, map[string]any{
@@ -59,7 +55,10 @@ func main() {
 				"profile": "thin",
 			}, "")
 		case "fix_layout":
-			return jsonResp(true, eng.FixLayout(payload), "")
+			if len(args) < 2 || args[1].Type() != js.TypeString {
+				return jsonResp(false, nil, "expected string text for fix_layout")
+			}
+			return jsonResp(true, eng.FixLayout(args[1].String()), "")
 		default:
 			return jsonResp(false, nil, "unsupported method in thin profile: "+method)
 		}

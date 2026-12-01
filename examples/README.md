@@ -14,7 +14,7 @@
 | [`06_python_quickstart`](06_python_quickstart/) | Python | Нативный клиент `RuSpell` (`ctypes`, 0 pip-зависимостей), строгая проверка версии и C-ABI (`ABI=1`), `fix`, `check` с координатами Python / UTF-8 / UTF-16 |
 | [`07_python_batch_and_whitelist`](07_python_batch_and_whitelist/) | Python | Параллельная пакетная обработка `fix_batch`, потоковая обработка TSV `fix_tsv` внутри Go и zero-copy оверлеи `with_whitelist` / `with_overrides` |
 | [`cmd/ruspell`](../cmd/ruspell/) | CLI | Потоковый инструмент: `fix`, `layout`, `check --json`, `tsv --workers N` (детерминированный порядок строк), `info`, `version` |
-| [`capi/capi_consumer_test.c`](../capi/capi_consumer_test.c) | C | Подключение `capi/libruspell.h`, явные длины буферов, сохранение встроенных `\0`, бинарный батч и многопоточный стресс `pthreads` |
+| [`tests/capi_consumer_test.c`](../tests/capi_consumer_test.c) | C | Подключение `capi/libruspell.h`, явные длины буферов, сохранение встроенных `\0`, бинарный батч, thread-local ошибки и многопоточный стресс `pthreads` |
 
 ## Интерактивные Jupyter-тетрадки (Google Colab)
 

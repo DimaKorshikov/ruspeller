@@ -3,11 +3,14 @@ package ruspell
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/maphash"
 	"io"
 	"math"
+	"sort"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
@@ -158,13 +161,14 @@ type wordSlot struct {
 // compactWordTable stores normalized words (<= 255 UTF-8 bytes) and their frequencies
 // in flat pointer-free slices. Read-only after freeze().
 type compactWordTable struct {
-	arena    []byte
-	arenaStr string
-	offsets  []uint32 // indexed by wordID (1..N); entry 0 is unused sentinel
-	lengths  []uint8
-	freqs    []uint32 // 0 means valid dictionary word without frequency weight
-	slots    []wordSlot
-	count    int
+	arena         []byte
+	arenaStr      string
+	offsets       []uint32 // indexed by wordID (1..N); entry 0 is unused sentinel
+	lengths       []uint8
+	freqs         []uint32 // 0 means valid dictionary word without frequency weight
+	slots         []wordSlot
+	count         int
+	contentDigest [32]byte // deterministic SHA-256 over canonical (word, freq) entries
 }
 
 func newCompactWordTable(expectedWords int) *compactWordTable {
@@ -383,9 +387,10 @@ func (d *compactDeleteIndex) lookup(keyHash uint64) []uint32 {
 // (false collision probability ~1e-8, O(log(N/65536)) ~= 6 comparisons per lookup).
 
 type compactValidSet struct {
-	offsets  [65537]uint32 // bucket boundaries indexed by top 16 bits of 64-bit hash
-	suffixes []uint32      // lower 32 bits of hash, sorted ascending within each bucket
-	count    int
+	offsets       [65537]uint32 // bucket boundaries indexed by top 16 bits of 64-bit hash
+	suffixes      []uint32      // lower 32 bits of hash, sorted ascending within each bucket
+	count         int
+	contentDigest [32]byte // deterministic SHA-256 over sorted unique normalized words
 }
 
 func (v *compactValidSet) Len() int {
@@ -452,20 +457,30 @@ func buildValidSetFromWords(words []string) *compactValidSet {
 	if len(words) == 0 {
 		return nil
 	}
-	v := &compactValidSet{}
-	var counts [65536]uint32
-	total := 0
+	normWords := make([]string, 0, len(words))
 	for _, raw := range words {
 		norm := normalizeKey(raw)
 		if norm == "" || len(norm) > 255 {
 			continue
 		}
-		h := hashString(norm)
-		counts[h>>48]++
-		total++
+		normWords = append(normWords, norm)
 	}
-	if total == 0 {
+	if len(normWords) == 0 {
 		return nil
+	}
+	sort.Strings(normWords)
+	uniq := normWords[:0]
+	for _, w := range normWords {
+		if len(uniq) == 0 || uniq[len(uniq)-1] != w {
+			uniq = append(uniq, w)
+		}
+	}
+
+	v := &compactValidSet{}
+	var counts [65536]uint32
+	for _, w := range uniq {
+		h := hashString(w)
+		counts[h>>48]++
 	}
 	var off uint32
 	for b := 0; b < 65536; b++ {
@@ -473,22 +488,24 @@ func buildValidSetFromWords(words []string) *compactValidSet {
 		off += counts[b]
 	}
 	v.offsets[65536] = off
-	v.suffixes = make([]uint32, total)
+	v.suffixes = make([]uint32, len(uniq))
 	var cursor [65536]uint32
 	copy(cursor[:], v.offsets[:65536])
 
-	for _, raw := range words {
-		norm := normalizeKey(raw)
-		if norm == "" || len(norm) > 255 {
-			continue
-		}
-		h := hashString(norm)
+	dh := sha256.New()
+	var lb [8]byte
+	for _, w := range uniq {
+		h := hashString(w)
 		b := h >> 48
 		v.suffixes[cursor[b]] = uint32(h)
 		cursor[b]++
+		binary.LittleEndian.PutUint64(lb[:], uint64(len(w)))
+		_, _ = dh.Write(lb[:])
+		_, _ = io.WriteString(dh, w)
 	}
-	v.count = total
+	copy(v.contentDigest[:], dh.Sum(nil))
 	sortAndDedupValidBuckets(v)
+	v.count = len(uniq)
 	return v
 }
 
@@ -724,18 +741,33 @@ func parseValidSetFromBytes(data []byte, filename string, maxEntries int, limits
 	copy(cursor[:], v.offsets[:65536])
 
 	// If not strictly sorted, track exact unique normalized words in pass 2 (bounded by maxArenaBytes).
+	// If strictly sorted, compute canonical SHA-256 contentDigest directly with zero extra memory.
 	var exactSeen map[string]struct{}
 	exactSeenBytes := 0
 	var exactLimitErr error
+	var streamDigest *struct {
+		h  io.Writer
+		lb [8]byte
+	}
+	var sortedHash = sha256.New()
 	if !strictlySorted {
 		exactSeen = make(map[string]struct{}, min(total, 65536))
+	} else {
+		streamDigest = &struct {
+			h  io.Writer
+			lb [8]byte
+		}{h: sortedHash}
 	}
 
 	pass2Total, _, err := streamWordHashes(data, forceFC, maxEntries, limits, func(h uint64, wb []byte) {
 		b := h >> 48
 		v.suffixes[cursor[b]] = uint32(h)
 		cursor[b]++
-		if exactSeen != nil && exactLimitErr == nil {
+		if streamDigest != nil {
+			binary.LittleEndian.PutUint64(streamDigest.lb[:], uint64(len(wb)))
+			_, _ = streamDigest.h.Write(streamDigest.lb[:])
+			_, _ = streamDigest.h.Write(wb)
+		} else if exactSeen != nil && exactLimitErr == nil {
 			if _, ok := exactSeen[string(wb)]; !ok {
 				exactSeenBytes += len(wb)
 				if limits.maxArenaBytes > 0 && exactSeenBytes > limits.maxArenaBytes {
@@ -760,6 +792,21 @@ func parseValidSetFromBytes(data []byte, filename string, maxEntries int, limits
 	exactUnique := total
 	if exactSeen != nil {
 		exactUnique = len(exactSeen)
+		sortedWords := make([]string, 0, len(exactSeen))
+		for w := range exactSeen {
+			sortedWords = append(sortedWords, w)
+		}
+		sort.Strings(sortedWords)
+		dh := sha256.New()
+		var lb [8]byte
+		for _, w := range sortedWords {
+			binary.LittleEndian.PutUint64(lb[:], uint64(len(w)))
+			_, _ = dh.Write(lb[:])
+			_, _ = io.WriteString(dh, w)
+		}
+		copy(v.contentDigest[:], dh.Sum(nil))
+	} else {
+		copy(v.contentDigest[:], sortedHash.Sum(nil))
 	}
 	v.count = exactUnique
 	return v, total, exactUnique, nil

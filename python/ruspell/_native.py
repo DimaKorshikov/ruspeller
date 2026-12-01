@@ -11,6 +11,12 @@ from typing import Any, Sequence
 
 EXPECTED_ABI_VERSION = 1
 
+# Input size caps matching capi/capi.go (checked before allocating large buffers)
+MAX_SINGLE_INPUT_BYTES = 64 * 1024 * 1024
+MAX_BATCH_INPUT_BYTES = 256 * 1024 * 1024
+MAX_BATCH_ITEMS = 2_000_000
+MAX_C_INT = (1 << 31) - 1
+
 # C-ABI status codes matching capi/libruspell.h
 RUSPELL_OK = 0
 RUSPELL_ERR_INVALID_HANDLE = -1
@@ -126,8 +132,23 @@ def find_model_dir(explicit: str | Path | None = None) -> Path | None:
 
 def encode_framed_batch(texts: Sequence[str]) -> bytes:
     """Encode strings into length-prefixed little-endian binary framing (lossless for \\n and \\x00)."""
-    encoded = [t.encode("utf-8") for t in texts]
-    total = 4 + sum(4 + len(b) for b in encoded)
+    if len(texts) > MAX_BATCH_ITEMS:
+        raise ValueError(f"framed batch item count {len(texts)} exceeds limit {MAX_BATCH_ITEMS}")
+    encoded: list[bytes] = []
+    total = 4
+    for idx, t in enumerate(texts):
+        b = t.encode("utf-8")
+        n = len(b)
+        if n > MAX_SINGLE_INPUT_BYTES:
+            raise ValueError(
+                f"framed batch item {idx} length {n} exceeds single-item limit {MAX_SINGLE_INPUT_BYTES}"
+            )
+        total += 4 + n
+        if total > MAX_BATCH_INPUT_BYTES:
+            raise ValueError(
+                f"framed batch total size {total} exceeds limit {MAX_BATCH_INPUT_BYTES}"
+            )
+        encoded.append(b)
     buf = bytearray(total)
     struct.pack_into("<I", buf, 0, len(encoded))
     pos = 4
@@ -207,6 +228,9 @@ class NativeLib:
 
         lib.ruspell_free_engine.argtypes = [ctypes.c_int64]
         lib.ruspell_free_engine.restype = None
+
+        lib.ruspell_with_options.argtypes = [ctypes.c_int64, ctypes.c_uint64]
+        lib.ruspell_with_options.restype = ctypes.c_int64
 
         lib.ruspell_with_whitelist.argtypes = [ctypes.c_int64, ctypes.c_char_p, ctypes.c_size_t]
         lib.ruspell_with_whitelist.restype = ctypes.c_int64
@@ -345,6 +369,13 @@ class NativeLib:
         if not check_fork_safety(allow_skip=True):
             return
         self._lib.ruspell_free_engine(handle)
+
+    def with_options(self, handle: int, opt_flags: int) -> int:
+        check_fork_safety()
+        h = int(self._lib.ruspell_with_options(handle, opt_flags))
+        if h <= 0:
+            raise RuSpellError(f"ruspell_with_options failed: {self.last_error()}")
+        return h
 
     def with_whitelist(self, handle: int, words_newline: str) -> int:
         check_fork_safety()

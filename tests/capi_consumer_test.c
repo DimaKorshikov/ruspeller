@@ -1,6 +1,6 @@
 /*
  * Real C consumer integration test for capi/libruspell.h and libruspell.so.
- * Compiled with: gcc -Wall -Wextra -Werror -pthread capi/capi_consumer_test.c -I capi -L python/ruspell -lruspell -Wl,-rpath,python/ruspell -o bin/capi_consumer_test
+ * Compiled with: gcc -Wall -Wextra -Werror -pthread tests/capi_consumer_test.c -I capi -L python/ruspell -lruspell -Wl,-rpath,python/ruspell -o bin/capi_consumer_test
  */
 #include "libruspell.h"
 
@@ -236,7 +236,55 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* 11. ruspell_with_options changes fingerprint, and workers <= 0 uses auto parallelism */
+    {
+        char *s_safe = NULL, *s_bal = NULL;
+        size_t l_safe = 0, l_bal = 0;
+        int64_t h_bal = ruspell_with_options(h, RUSPELL_OPT_PROFILE_BALANCED);
+        if (h_bal <= 0) die("ruspell_with_options failed");
+        if (ruspell_stats_json(h, &s_safe, &l_safe) != RUSPELL_OK) die("stats safe failed");
+        if (ruspell_stats_json(h_bal, &s_bal, &l_bal) != RUSPELL_OK) die("stats bal failed");
+        if (l_safe == l_bal && memcmp(s_safe, s_bal, l_safe) == 0) {
+            die("ruspell_with_options(BALANCED) produced identical stats/fingerprint");
+        }
+        ruspell_free_str(s_safe);
+        ruspell_free_str(s_bal);
+        ruspell_free_engine(h_bal);
+
+        /* workers = -1 must be accepted as auto parallelism per libruspell.h */
+        unsigned char bbuf[8];
+        write_u32_le(bbuf, 0);
+        char *bout = NULL;
+        size_t blen = 0;
+        if (ruspell_fix_batch_framed(h, (const char *)bbuf, 4, 0, -1, &bout, &blen) != RUSPELL_OK) {
+            die("ruspell_fix_batch_framed with workers=-1 failed");
+        }
+        ruspell_free_str(bout);
+    }
+
+    /* 12. Thread-local ruspell_last_error isolation across pthreads */
+    {
+        char *out = NULL;
+        size_t out_len = 0;
+        int rc = ruspell_fix(9999999, "abc", 3, 0, &out, &out_len);
+        if (rc != RUSPELL_ERR_INVALID_HANDLE) die("expected invalid handle error");
+
+        /* Run a successful call on another pthread; it MUST NOT clobber main thread's TLS error */
+        pthread_t other;
+        struct stress_arg oarg = { .handle = h, .iters = 10 };
+        if (pthread_create(&other, NULL, stress_worker, &oarg) != 0) die("pthread_create failed");
+        pthread_join(other, NULL);
+
+        char *err = ruspell_last_error();
+        if (!err || !strstr(err, "invalid ruspell handle")) {
+            fprintf(stderr, "[capi_test] TLS last_error clobbered: '%s'\n", err ? err : "(null)");
+            ruspell_free_str(err);
+            exit(1);
+        }
+        ruspell_free_str(err);
+    }
+
     ruspell_free_engine(h);
-    printf("[capi_test] ALL 10 C-ABI CHECKS PASSED!\n");
+    printf("[capi_test] ALL 12 C-ABI CHECKS PASSED!\n");
     return 0;
 }

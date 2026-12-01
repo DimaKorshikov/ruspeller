@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"math"
@@ -125,11 +127,20 @@ func buildUnigramModelWithValidSetChecked(unigrams map[string]uint32, validSet *
 
 	words := newCompactWordTable(len(sortedUnigrams))
 	indexedIDs := make([]uint32, 0, len(sortedUnigrams))
+	dh := sha256.New()
+	var lb [8]byte
+	var fb [4]byte
 	for _, item := range sortedUnigrams {
 		if id := words.upsert(item.word, item.freq); id != 0 {
 			indexedIDs = append(indexedIDs, id)
+			binary.LittleEndian.PutUint64(lb[:], uint64(len(item.word)))
+			_, _ = dh.Write(lb[:])
+			_, _ = io.WriteString(dh, item.word)
+			binary.LittleEndian.PutUint32(fb[:], item.freq)
+			_, _ = dh.Write(fb[:])
 		}
 	}
+	copy(words.contentDigest[:], dh.Sum(nil))
 	words.freeze()
 
 	// Free temporary maps before building delete buckets to reduce peak RSS.

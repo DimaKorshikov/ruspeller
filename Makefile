@@ -11,25 +11,25 @@ else
 endif
 
 build-cli:
-	$(GO) build -ldflags="-s -w" -o bin/ruspell ./cmd/ruspell
+	$(GO) build -trimpath -buildvcs=false -ldflags="-s -w" -o bin/ruspell ./cmd/ruspell
 
 build-lib:
 	mkdir -p python/ruspell
-	$(GO) build -buildmode=c-shared -ldflags="-s -w" -o $(SHLIB) ./capi
+	$(GO) build -trimpath -buildvcs=false -buildmode=c-shared -ldflags="-s -w" -o $(SHLIB) ./capi
 	rm -f $(basename $(SHLIB)).h
 
 test-capi: build-lib
 	mkdir -p bin
-	cc -Wall -Wextra -Werror -pthread capi/capi_consumer_test.c -I capi -L python/ruspell -lruspell $(RPATH_FLAG) -o bin/capi_consumer_test
+	cc -Wall -Wextra -Werror -pthread tests/capi_consumer_test.c -I capi -L python/ruspell -lruspell $(RPATH_FLAG) -o bin/capi_consumer_test
 	./bin/capi_consumer_test model
 
 build-wasm-thin:
 	mkdir -p bin
-	GOOS=js GOARCH=wasm $(GO) build -tags wasm_thin -ldflags="-s -w" -o bin/ruspell-thin.wasm ./cmd/ruspell-wasm
+	GOOS=js GOARCH=wasm $(GO) build -trimpath -buildvcs=false -tags wasm_thin -ldflags="-s -w" -o bin/ruspell-thin.wasm ./cmd/ruspell-wasm
 
 build-wasm-core:
 	mkdir -p bin
-	GOOS=js GOARCH=wasm $(GO) build -ldflags="-s -w" -o bin/ruspell-core.wasm ./cmd/ruspell-wasm
+	GOOS=js GOARCH=wasm $(GO) build -trimpath -buildvcs=false -ldflags="-s -w" -o bin/ruspell-core.wasm ./cmd/ruspell-wasm
 
 build-wasm: build-wasm-thin build-wasm-core
 

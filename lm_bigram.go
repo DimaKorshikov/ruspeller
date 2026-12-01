@@ -3,8 +3,11 @@ package ruspell
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"hash/maphash"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -41,13 +44,14 @@ func hashBigramBytes(w1, w2 []byte) uint64 {
 // theoretical false-collision probability of ~N / 2^48 (~1.8e-9 for 500,000 bigrams) and
 // O(log(N/65536)) ~= 4 cache-local comparisons per lookup with zero heap allocations.
 type compactBigramTable struct {
-	offsets   [65537]uint32 // bucket boundaries indexed by top 16 bits of 64-bit hash
-	keys      []uint32      // lower 32 bits of hash, sorted ascending within each bucket
-	tiers     []uint8       // 1-based index into freqTable (when <= 255 distinct frequencies)
-	freqTable []uint32      // sorted unique quantized frequency tiers (1-based: index 0 unused)
-	freqs     []uint32      // exact fallback frequencies when a custom file has > 255 distinct values
-	totalFreq uint64
-	count     int
+	offsets       [65537]uint32 // bucket boundaries indexed by top 16 bits of 64-bit hash
+	keys          []uint32      // lower 32 bits of hash, sorted ascending within each bucket
+	tiers         []uint8       // 1-based index into freqTable (when <= 255 distinct frequencies)
+	freqTable     []uint32      // sorted unique quantized frequency tiers (1-based: index 0 unused)
+	freqs         []uint32      // exact fallback frequencies when a custom file has > 255 distinct values
+	totalFreq     uint64
+	count         int
+	contentDigest [32]byte // deterministic SHA-256 over canonical sorted (w1, w2, maxFreq) entries
 }
 
 // Len returns the exact number of unique bigrams stored in the table.
@@ -340,11 +344,14 @@ func parseBigramTable(data []byte, maxEntries int, limits modelLoadLimits) (*com
 	var cursor [65536]uint32
 	copy(cursor[:], bt.offsets[:65536])
 
-	var exactSeen map[string]struct{}
+	var exactSeen map[string]uint32
 	exactSeenBytes := 0
 	var exactLimitErr error
+	sortedHash := sha256.New()
+	var streamLB [8]byte
+	var streamFB [4]byte
 	if !strictlySorted {
-		exactSeen = make(map[string]struct{}, min(total, 65536))
+		exactSeen = make(map[string]uint32, min(total, 65536))
 	}
 
 	pass2Total, _, err := streamBigramRows(data, maxEntries, limits, func(h uint64, w1, w2 []byte, freq uint32) {
@@ -358,16 +365,27 @@ func parseBigramTable(data []byte, maxEntries int, limits modelLoadLimits) (*com
 		}
 		cursor[b] = pos + 1
 
-		if exactSeen != nil && exactLimitErr == nil {
+		if strictlySorted {
+			binary.LittleEndian.PutUint64(streamLB[:], uint64(len(w1)))
+			_, _ = sortedHash.Write(streamLB[:])
+			_, _ = sortedHash.Write(w1)
+			binary.LittleEndian.PutUint64(streamLB[:], uint64(len(w2)))
+			_, _ = sortedHash.Write(streamLB[:])
+			_, _ = sortedHash.Write(w2)
+			binary.LittleEndian.PutUint32(streamFB[:], freq)
+			_, _ = sortedHash.Write(streamFB[:])
+		} else if exactSeen != nil && exactLimitErr == nil {
 			keyStr := string(w1) + "\x00" + string(w2)
-			if _, ok := exactSeen[keyStr]; !ok {
+			if prev, ok := exactSeen[keyStr]; !ok {
 				exactSeenBytes += len(keyStr)
 				if limits.maxArenaBytes > 0 && exactSeenBytes > limits.maxArenaBytes {
 					exactLimitErr = fmt.Errorf("%w: unsorted bigrams deduplication exceeds arena limit %d",
 						ErrModelLimitExceeded, limits.maxArenaBytes)
 					return
 				}
-				exactSeen[keyStr] = struct{}{}
+				exactSeen[keyStr] = freq
+			} else if freq > prev {
+				exactSeen[keyStr] = freq
 			}
 		}
 	})
@@ -385,6 +403,30 @@ func parseBigramTable(data []byte, maxEntries int, limits modelLoadLimits) (*com
 	exactUnique := total
 	if exactSeen != nil {
 		exactUnique = len(exactSeen)
+		sortedKeys := make([]string, 0, len(exactSeen))
+		for k := range exactSeen {
+			sortedKeys = append(sortedKeys, k)
+		}
+		sort.Strings(sortedKeys)
+		dh := sha256.New()
+		var lb [8]byte
+		var fb [4]byte
+		for _, k := range sortedKeys {
+			sep := strings.IndexByte(k, 0)
+			w1 := k[:sep]
+			w2 := k[sep+1:]
+			binary.LittleEndian.PutUint64(lb[:], uint64(len(w1)))
+			_, _ = dh.Write(lb[:])
+			_, _ = io.WriteString(dh, w1)
+			binary.LittleEndian.PutUint64(lb[:], uint64(len(w2)))
+			_, _ = dh.Write(lb[:])
+			_, _ = io.WriteString(dh, w2)
+			binary.LittleEndian.PutUint32(fb[:], exactSeen[k])
+			_, _ = dh.Write(fb[:])
+		}
+		copy(bt.contentDigest[:], dh.Sum(nil))
+	} else {
+		copy(bt.contentDigest[:], sortedHash.Sum(nil))
 	}
 	bt.count = exactUnique
 	return bt, total, exactUnique, nil

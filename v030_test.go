@@ -111,3 +111,119 @@ func TestV030UTF16CoordinatesAndFileOverlaysAndBatches(t *testing.T) {
 		t.Fatalf("Fingerprint() must change when whitelist/overrides overlays are added")
 	}
 }
+
+func TestV030FingerprintStandaloneCacheKey(t *testing.T) {
+	base := New()
+
+	// 1. Overrides delimiter-collision resistance (P1 #2)
+	ov1 := base.WithOverrides(map[string]string{"слово": "один\nov:тест=два"})
+	ov2 := base.WithOverrides(map[string]string{"слово": "один", "тест": "два"})
+	if ov1.Fingerprint() == ov2.Fingerprint() {
+		t.Fatalf("Fingerprint() collided on delimiter-bearing overrides: %s", ov1.Fingerprint())
+	}
+
+	// 2. All default Options fields affect Fingerprint()
+	fpDefault := base.Fingerprint()
+	fpMaxCandDefault := base.WithOptions(Options{MaxCandidates: 5}).Fingerprint()
+	if fpDefault != fpMaxCandDefault {
+		t.Fatalf("MaxCandidates=0 and MaxCandidates=5 should produce identical Fingerprint()")
+	}
+	variantOpts := []struct {
+		name string
+		opts Options
+	}{
+		{"ProfileBalanced", Options{Profile: ProfileBalanced}},
+		{"DisableLayout", Options{DisableLayout: true}},
+		{"DisableRUToENLayout", Options{DisableRUToENLayout: true}},
+		{"DisableTypos", Options{DisableTypos: true}},
+		{"DisableBigrams", Options{DisableBigrams: true}},
+		{"DisableRealWordContext", Options{DisableRealWordContext: true}},
+		{"DisableSegmentation", Options{DisableSegmentation: true}},
+		{"DisableSplit", Options{DisableSplit: true}},
+		{"DisableMerge", Options{DisableMerge: true}},
+		{"DisableOverrides", Options{DisableOverrides: true}},
+		{"CheckDigits", Options{CheckDigits: true}},
+		{"CheckURLs", Options{CheckURLs: true}},
+		{"CheckRomanNumerals", Options{CheckRomanNumerals: true}},
+		{"IgnoreUppercase", Options{IgnoreUppercase: true}},
+		{"IgnoreLatin", Options{IgnoreLatin: true}},
+		{"IgnoreCapitalization", Options{IgnoreCapitalization: true}},
+		{"FindRepeatWords", Options{FindRepeatWords: true}},
+		{"ByWords", Options{ByWords: true}},
+		{"MaxCandidates3", Options{MaxCandidates: 3}},
+	}
+	seen := map[string]string{fpDefault: "default"}
+	for _, tc := range variantOpts {
+		fp := base.WithOptions(tc.opts).Fingerprint()
+		if prev, dup := seen[fp]; dup {
+			t.Fatalf("Fingerprint() collision between %s and %s: %s", prev, tc.name, fp)
+		}
+		seen[fp] = tc.name
+	}
+
+	// 3. Manifest-less models of identical cardinality but different contents MUST differ
+	mUniA, err := LoadMemory(map[string][]byte{"unigrams.tsv": []byte("молоко\t100\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mUniB, err := LoadMemory(map[string][]byte{"unigrams.tsv": []byte("яблоко\t100\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mUniC, err := LoadMemory(map[string][]byte{"unigrams.tsv": []byte("молоко\t500\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mUniA.Fingerprint() == mUniB.Fingerprint() || mUniA.Fingerprint() == mUniC.Fingerprint() {
+		t.Fatalf("Fingerprint() failed to distinguish same-size manifest-less unigram tables")
+	}
+
+	// Valid-word sets: same set in different row order -> same FP; different word of same size -> different FP
+	mVal1, err := LoadMemory(map[string][]byte{"valid_words.tsv": []byte("альфа\nбета\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mVal2, err := LoadMemory(map[string][]byte{"valid_words.tsv": []byte("бета\nальфа\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mVal3, err := LoadMemory(map[string][]byte{"valid_words.tsv": []byte("альфа\nгамма\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mVal1.Fingerprint() != mVal2.Fingerprint() {
+		t.Fatalf("valid_words content digest should be order-independent")
+	}
+	if mVal1.Fingerprint() == mVal3.Fingerprint() {
+		t.Fatalf("Fingerprint() collided on same-size different valid_words tables")
+	}
+
+	// Bigram tables: same pairs in different row order -> same FP; different freq or pair -> different FP
+	mBi1, err := LoadMemory(map[string][]byte{"bigrams.tsv": []byte("лампа\tватт\t100\nдрагоценный\tметалл\t200\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBi2, err := LoadMemory(map[string][]byte{"bigrams.tsv": []byte("драгоценный\tметалл\t200\nлампа\tватт\t100\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBi3, err := LoadMemory(map[string][]byte{"bigrams.tsv": []byte("лампа\tватт\t100\nдрагоценный\tметалл\t999\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mBi1.Fingerprint() != mBi2.Fingerprint() {
+		t.Fatalf("bigrams content digest should be order-independent")
+	}
+	if mBi1.Fingerprint() == mBi3.Fingerprint() {
+		t.Fatalf("Fingerprint() collided on same-size different bigram tables")
+	}
+
+	// Incremental LoadTable overlay on top of existing engine MUST change Fingerprint()
+	fpBeforeBi := mUniA.Fingerprint()
+	if err := mUniA.LoadTable("bigrams.tsv", []byte("молоко\tсвежее\t100\n")); err != nil {
+		t.Fatal(err)
+	}
+	if mUniA.Fingerprint() == fpBeforeBi {
+		t.Fatalf("LoadTable bigram overlay did not change Fingerprint()")
+	}
+}
