@@ -7,14 +7,15 @@
 <h1>ruspell</h1>
 
 <p>Быстрый корректор русских опечаток, склеек и неверной раскладки клавиатуры по принципу «не навреди»<br />
-Go (stdlib, 0 зависимостей) · квантованная модель с биграммами (4.82 МиБ) · потоковый CLI</p>
+Go (stdlib, 0 зависимостей) · стабильный C-ABI (`ABI=1`) · Python (`ctypes`, 0 пакетов) · WASM · CLI</p>
 
 <p>
   <a href="https://github.com/DimaKorshikov/ruspeller/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DimaKorshikov/ruspeller/ci.yml?style=flat-square&label=CI" alt="CI" /></a>
   <a href="https://pkg.go.dev/github.com/DimaKorshikov/ruspeller"><img src="https://img.shields.io/badge/pkg.go.dev-reference-4E7B99?style=flat-square" alt="Go Reference" /></a>
   <a href="https://rulemma.ru/"><img src="https://img.shields.io/badge/ecosystem-rulemma.ru-C46542?style=flat-square" alt="Ecosystem rulemma.ru" /></a>
-  <a href="https://github.com/DimaKorshikov/ruspeller/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-4F7D63?style=flat-square" alt="Release v0.2.0" /></a>
+  <a href="https://github.com/DimaKorshikov/ruspeller/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/release-v0.3.0-4F7D63?style=flat-square" alt="Release v0.3.0" /></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.23%2B-4E7B99?style=flat-square" alt="Go 1.23+" /></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.9%2B_(0_deps)-4E7B99?style=flat-square" alt="Python 3.9+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Code-MIT-2E3538?style=flat-square" alt="Code License MIT" /></a>
   <a href="THIRD_PARTY_LICENSES"><img src="https://img.shields.io/badge/Model-CC%20BY--SA%203.0-6E7470?style=flat-square" alt="Model Data CC BY-SA 3.0" /></a>
 </p>
@@ -22,13 +23,13 @@ Go (stdlib, 0 зависимостей) · квантованная модель
 <p>
   <a href="#архитектура-конвейера">Архитектура</a> ·
   <a href="#сравнение-с-конкурентами-и-бенчмарк">Бенчмарк</a> ·
-  <a href="#быстрый-старт">Быстрый старт и CLI</a> ·
+  <a href="#быстрый-старт">Go, Python, C-ABI, WASM и CLI</a> ·
   <a href="#примеры-и-colab">Примеры и Colab</a> ·
   <a href="ROADMAP.md">Дорожная карта</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<p><sub>42.5 МиБ RSS после загрузки · RUSpellRU F1 60.5% (P 78.6%, порча 0.21%) · MultidomainGold F1 49.4% (порча 0.475%) · 3.06M форм + 500k биграмм за 4.82 МиБ</sub></p>
+<p><sub>42.5 МиБ RSS после загрузки · RUSpellRU F1 60.5% (P 78.6%, порча 0.21%) · MultidomainGold F1 49.4% (порча 0.475%) · Python fix_batch 1.27M слов/с · WASM thin 0.85 МиБ gzip</sub></p>
 
 </div>
 
@@ -40,14 +41,14 @@ Go (stdlib, 0 зависимостей) · квантованная модель
 
 `ruspell` закрывает свободную нишу между ними: локальный корректор на чистом Go без внешних зависимостей, построенный по принципу «не навреди» (приоритет точности над рискованными правками). В поиске, каталогах и аналитике одна ложная замена правильного слова (`купить макита` → `купить макета`, `15000 руб` → `15000 рыб`, `автомойка` → `авто мойка`) обходится дороже, чем пропуск редкой опечатки.
 
-| Задача | Типичная ошибка без защиты слов | ruspell 0.2.0 |
+| Задача | Типичная ошибка без защиты слов | ruspell 0.3.0 |
 |---|---|---|
 | Раскладка EN↔RU и знаки | не чинится или ломает пунктуацию | `gj;fkeqcnf` → пожалуйста, `руддщ цщкдв` → hello world |
 | Склейки и пропущенные дефисы | превращает `ктото` в «киото», а `вообщем` в «вообще» | `купитьтелефон` → купить телефон, `вообщем` → в общем, `ктото` → кто-то |
 | Разорванные слова | не склеивает или портит соседние предлоги | `в ме сте` → вместе, `кого нибудь` → кого-нибудь, `по тому что` → потому что |
 | Контекст по биграммам | не различает падежи и числовые единицы | `лампа 60 ват` → 60 ватт (сохраняет `купить вату`), `много фотографи` → фотографий |
 | Бренды, составные слова, ударения | `KFC` → ЛАС, `автомойка` → авто мойка, `приве́т` → привел́т | защищает бренды, `RTX-4070`, `автомойка`, `самоочистки`, `он метал копье`, ударения |
-| Ресурсы (1 поток Go) | 125–511 МиБ пик RSS, 27–65k слов/с в Python | 42.5 МиБ RSS (пик 82.3 МиБ), 192k слов/с (`FixLayout` 741k слов/с) |
+| Ресурсы (Go / Python / WASM) | 125–511 МиБ пик RSS, 27–73k слов/с в Python | 42.5 МиБ RSS, 208k слов/с (1 поток Go), 1.27M слов/с (`fix_batch` Python), WASM 0.85 МиБ gzip |
 
 ---
 
@@ -88,19 +89,19 @@ Go (stdlib, 0 зависимостей) · квантованная модель
 
 | Движок | RUSpellRU F1 | Multi F1 | Порча чистых слов* | Пик RSS | Скорость (слов/с) |
 |---|---:|---:|---:|---:|---:|
-| **ruspell 0.2.0 (Safe, Go)** | 60.5% | 49.4% | 0.21% / 0.48% | 82.3 МиБ† | 192 446 |
-| ruspell 0.2.0 (Balanced, Go) | 60.4% | 46.6% | 0.30% / 0.74% | 82.3 МиБ† | 187 159 |
+| **ruspell 0.3.0 (Safe, Go)** | 60.5% | 49.4% | 0.21% / 0.48% | 82.3 МиБ† | 207 726 |
+| ruspell 0.3.0 (Balanced, Go) | 60.4% | 46.6% | 0.30% / 0.74% | 82.0 МиБ† | 202 245 |
 | Hunspell (spylls + LibreOffice ru_RU) | 31.1% | 27.3% | 2.15% / 3.92% | 140.8 МиБ | 90 |
 | symspellpy 6.10 (ru_50k) | 29.5% | 13.4% | 8.45% / 9.46% | 125.0 МиБ | 43 190 |
-| symspellpy 6.10 (униграммы ruspell) | 27.1% | 14.5% | 8.10% / 8.75% | 137.7 МиБ | 64 823 |
+| symspellpy 6.10 (униграммы ruspell) | 27.1% | 14.5% | 8.10% / 8.75% | 137.7 МиБ | 72 664 |
 | autocorrect 2.6.1 (ru) | 21.5% | 28.7% | 1.47% / 1.99% | 511.0 МиБ | 380 |
 | pyspellchecker 0.9.1 (ru) | 17.1% | — | 14.97% / — | 27.9 МиБ | 27 |
-| symspellpy LookupCompound (модель ruspell) | 13.2% | 6.1% | 25.12% / 26.70% | 215.0 МиБ | 1 290 |
+| symspellpy LookupCompound (модель ruspell) | 13.2% | 6.1% | 25.12% / 26.70% | 215.2 МиБ | 1 415 |
 | No-Op (оставить ввод) | 0.0% | 0.0% | 0.00% / 0.00% | 24.8 МиБ | — |
 
-<sub>*Порча чистых слов (`Broken Rate`) указана парой «RUSpellRU / MultidomainGold» — это доля изначально правильных исходных слов, которые движок исказил (`0..100%`, лишние вставки считаются отдельно).<br />†Установившийся RSS ruspell после загрузки всей 4-слойной модели — 42.5 МиБ (живой HeapAlloc 36.3 МиБ, 6 442 объекта). Пик RSS измеряется по `VmHWM` за всё время работы подпроцесса (включая загрузку входного корпуса и сборку индекса).<br />JamSpell (C++/SWIG): исторический статус среды — на Python 3.12 сборка падает на `SWIG AssertionError`; опубликованный ориентир из статьи SAGE — RUSpellRU F1 36.9%, MultidomainGold F1 28.0%.</sub>
+<sub>*Порча чистых слов (`Broken Rate`) указана парой «RUSpellRU / MultidomainGold» — это доля изначально правильных исходных слов, которые движок исказил (`0..100%`, лишние вставки считаются отдельно).<br />†Установившийся RSS ruspell после загрузки всей 4-слойной модели — 42.5 МиБ (живой HeapAlloc 36.3 МиБ, 6 444 объекта). Пик RSS измеряется по `VmHWM` за всё время работы подпроцесса (включая загрузку входного корпуса и сборку индекса).<br />JamSpell (C++/SWIG): исторический статус среды — на Python 3.12 сборка падает на `SWIG AssertionError`; опубликованный ориентир из статьи SAGE — RUSpellRU F1 36.9%, MultidomainGold F1 28.0%.</sub>
 
-**Монотонный пошаговый разбор вклада механизмов `v0.2.0` (`ProfileSafe`, одинаковые входы):**
+**Монотонный пошаговый разбор вклада механизмов (`ProfileSafe`, одинаковые входы):**
 
 | Конфигурация | RUSpellRU P / R / F1 | Порча (RU) | Multi P / R / F1 | Порча (Multi) |
 |---|---:|---:|---:|---:|
@@ -108,13 +109,14 @@ Go (stdlib, 0 зависимостей) · квантованная модель
 | 2. + Биграммный реранкинг опечаток | 69.8 / 35.1 / 46.7% | 0.20% | 58.4 / 33.3 / 42.4% | 0.42% |
 | 3. + Разделение склеек и дефисы (`1→2`) | 77.3 / 47.8 / 59.1% | 0.21% | 63.2 / 39.5 / 48.7% | 0.43% |
 | 4. + Склейка разорванных слов (`2→1`, `3→1`) | 78.6 / 49.2 / 60.5% | 0.21% | 62.8 / 40.7 / 49.4% | 0.48% |
-| **5. + Контекстная правка редких слов (полный `0.2.0`)** | **78.6 / 49.2 / 60.5%** | **0.21%** | **62.8 / 40.7 / 49.4%** | **0.48%** |
+| **5. + Контекстная правка редких слов (полный `0.3.0`)** | **78.6 / 49.2 / 60.5%** | **0.21%** | **62.8 / 40.7 / 49.4%** | **0.48%** |
 
-**Раздельный контроль раскладки (`FixLayout`) и чистых текстов для полного `Fix`:**
-- контрольный набор `tests/golden/golden_layout.tsv`: `EN→RU` 22/22 (100.0%), консервативный `RU→EN` 4/4 (100.0%);
-- независимый отложенный срез раскладки: `EN→RU` 51/60 (85.0%), консервативный `RU→EN` 1/20 (5.0% — строгая защита от ложного перевода редких латинских терминов);
-- **только `FixLayout`** на 2 020 чистых предложениях и запросах с брендами: изменено 0 строк (0.000%, верхняя 95%-я граница Clopper-Pearson 0.148%), скорость 740 522 слов/с;
-- **полный `Fix` (`Safe`)** на тех же 2 020 чистых строках (42 965 токенов оценщика): пословная доля изменённых чистых слов — 206/42 965 (0.479%).
+**Раздельный контроль раскладки (`FixLayout`), Python `fix_batch` и WebAssembly:**
+- контрольный набор `tests/golden/golden_layout.tsv`: `EN→RU` 22/22 (100.0%), консервативный `RU→EN` 4/4 (100.0%); отложенный срез: `EN→RU` 51/60 (85.0%), консервативный `RU→EN` 1/20 (5.0%);
+- **только `FixLayout`** на 2 020 чистых строках: изменено 0 строк (0.000%, верхняя 95%-я граница Clopper-Pearson 0.148%), скорость 770 985 слов/с;
+- **полный `Fix` (`Safe`)** на тех же 2 020 чистых строках (42 965 токенов оценщика): 206/42 965 (0.479%);
+- **Python `fix_batch` (`ctypes`, 50 000 строк / 700k слов):** `1 270 784 слов/с` (`90.8k строк/с` при `chunk_size=8192`) против `49 043 слов/с` в одиночном цикле; `fix_layout_batch` — `3 791 474 слов/с`;
+- **WebAssembly в браузерном Web Worker (Chromium):** `ruspell-thin.wasm` — 0.85 МиБ gzip-9, старт 42 мс, первый ответ `FixLayout` 8.3 мс, память 25.8 МиБ; `ruspell-core.wasm` — 1.05 МиБ gzip-9 (подгрузка полной 4-слойной модели `4.82 МиБ` занимает 7.1 с и 222 МиБ линейной памяти WASM — для мобильных вкладок лучше передавать только `unigrams` или использовать серверный API).
 
 Полные таблицы с исходными счётчиками, очищенный срез `RUSpellRU` без пересечения с `train` (2 004 пары), срез `RuSpellGold` (53.5% F1 в `Safe`), контрольные суммы SHA-256 датасетов и внешние ориентиры (`Яндекс.Спеллер`, `SAGE FredT5`, `GPT-4`) лежат в [benchmarks/RESULTS.md](benchmarks/RESULTS.md) и [benchmarks/results.json](benchmarks/results.json).
 
@@ -136,12 +138,12 @@ Go (stdlib, 0 зависимостей) · квантованная модель
 
 <a id="быстрый-старт"></a>
 
-## Быстрый старт и потоковый CLI
+## Быстрый старт: Go, Python, C-ABI, WASM и CLI
 
-Модуль `github.com/DimaKorshikov/ruspeller` не имеет внешних зависимостей во время работы (Go 1.23+ `stdlib`).
+### Go (`stdlib`, 0 зависимостей)
 
 ```bash
-go get github.com/DimaKorshikov/ruspeller@v0.2.0
+go get github.com/DimaKorshikov/ruspeller@v0.3.0
 ```
 
 ```go
@@ -184,6 +186,33 @@ func main() {
 }
 ```
 
+### Python (`ctypes`, 0 сторонних пакетов)
+
+Сборка нативной библиотеки (`make build-lib`) или установка локального пакета (`pip install .`):
+
+```python
+from ruspell import RuSpell
+
+with RuSpell(min_version="0.3.0", strict_version=True) as base:
+    # Подключение доменного белого списка и словаря замен без копирования 42.5 МиБ модели
+    with base.with_whitelist(["макита", "сяоми"]).with_overrides({"ушм": "болгарка"}) as sp:
+        print(sp.fix("ghbdtn, купитьтелефон и ушм макита 60 ват"))
+        # привет, купить телефон и болгарка макита 60 ватт
+
+        # Пакетная обработка в параллельных горутинах Go (1.27M слов/с на 50k строк)
+        fixed = sp.fix_batch(["купитьтелефон", "ктото изза дождя"], chunk_size=8192)
+
+        # Потоковая обработка больших TSV-файлов целиком в Go
+        stats = sp.fix_tsv("queries.tsv", "fixed.tsv", col=1, workers=4)
+```
+
+> **Защита от `os.fork()`:** нативная библиотека Go запускает фоновые системные потоки при первой загрузке. При вызове после `os.fork()` клиент сразу выдаст понятный `RuntimeError` вместо зависания — для многопроцессности используйте `multiprocessing.get_context("spawn")` или создавайте `RuSpell()` уже в дочернем процессе.
+
+### Стабильный C-ABI (`capi/libruspell.h`) и WebAssembly (`cmd/ruspell-wasm`)
+
+- **C-ABI (`ABI=1`):** публичный заголовок [capi/libruspell.h](capi/libruspell.h) принимает явные длины буферов `(ptr, len)` (без потери встроенных нулевых байтов `\0`), освобождает память через `ruspell_free_str()` и проверяется тестом настоящего C-потребителя (`make test-capi`).
+- **WebAssembly:** `make build-wasm` собирает два профиля — `bin/ruspell-thin.wasm` (`0.85 МиБ` gzip-9, раскладка и защита слов) и `bin/ruspell-core.wasm` (`1.05 МиБ` gzip-9, загрузка таблиц по запросу в Web Worker). Подробнее в [cmd/ruspell-wasm/README.md](cmd/ruspell-wasm/README.md).
+
 ### Потоковый CLI (`cmd/ruspell`)
 
 Сборка бинарного файла `bin/ruspell` (или запуск через `go run ./cmd/ruspell`):
@@ -220,7 +249,11 @@ echo "ghbdtn vbh" | ./bin/ruspell layout
 - [examples/03_typo_correction_basics](examples/03_typo_correction_basics/) — SymSpell на байтовых аренах, веса ЙЦУКЕН и JSON-вывод `Check()`.
 - [examples/04_load_model](examples/04_load_model/) — загрузка версионированной модели `ruspell.Load("model")` с проверкой SHA-256 и белым списком.
 - [examples/05_cli_and_segmentation](examples/05_cli_and_segmentation/) — биграммный контекст, разделение `1→2`, склейки `2→1`/`3→1`, дефисы и контраст профилей `ProfileSafe` vs `ProfileBalanced`.
-- **Интерактивная тетрадка Colab:** [01_spellcheck_and_benchmarks.ipynb](examples/notebooks/01_spellcheck_and_benchmarks.ipynb) ([открыть в Google Colab](https://colab.research.google.com/github/DimaKorshikov/ruspeller/blob/v0.2.0/examples/notebooks/01_spellcheck_and_benchmarks.ipynb)) — состав 4-слойной модели, разбор вклада биграмм и склеек, сравнение с конкурентами и запуск Go-примеров.
+- [examples/06_python_quickstart](examples/06_python_quickstart/) — Python-клиент `RuSpell` (`ctypes`, 0 зависимостей), проверка версии/ABI и кросс-языковые координаты Python / UTF-8 / UTF-16.
+- [examples/07_python_batch_and_whitelist](examples/07_python_batch_and_whitelist/) — параллельный `fix_batch`, потоковый `fix_tsv` и словари `with_whitelist`/`with_overrides` без копирования памяти.
+- **Интерактивные тетрадки Colab:**
+  - [01_spellcheck_and_benchmarks.ipynb](examples/notebooks/01_spellcheck_and_benchmarks.ipynb) ([открыть в Google Colab](https://colab.research.google.com/github/DimaKorshikov/ruspeller/blob/v0.3.0/examples/notebooks/01_spellcheck_and_benchmarks.ipynb)) — состав 4-слойной модели, разбор вклада биграмм и склеек, сравнение с конкурентами и запуск Go-примеров.
+  - [02_python_bindings_and_batch.ipynb](examples/notebooks/02_python_bindings_and_batch.ipynb) ([открыть в Google Colab](https://colab.research.google.com/github/DimaKorshikov/ruspeller/blob/v0.3.0/examples/notebooks/02_python_bindings_and_batch.ipynb)) — нативный Python-пакет, координаты правок, свои словари брендов, `fix_batch` и `fix_tsv`.
 
 <details>
 <summary>Структура репозитория</summary>
@@ -229,9 +262,12 @@ echo "ghbdtn vbh" | ./bin/ruspell layout
 ruspeller/
 ├── LICENSE                # MIT License для исходного кода
 ├── THIRD_PARTY_LICENSES   # Полная лицензионная атрибуция модели (CC BY-SA 3.0 + Unicode-3.0)
-├── version.go             # Version (0.2.0), ABIVersion (1), ModelSchemaVersion (1)
+├── pyproject.toml         # Упаковка Python-пакета ruspell (0 зависимостей, PEP 639 лицензии)
+├── setup.py               # Сборка libruspell (.so/.dylib/.dll) и 1 копии model/ в wheel
+├── MANIFEST.in            # Состав sdist для сборки с компилятором Go
+├── version.go             # Version (0.3.0), ABIVersion (1), ModelSchemaVersion (1)
 ├── doc.go                 # GoDoc-документация пакета ruspell для pkg.go.dev
-├── options.go             # Options, ProfileSafe/Balanced, Result, Correction, Manifest
+├── options.go             # Options, ProfileSafe/Balanced, Result, Correction (+UTF16), Manifest
 ├── memfs.go               # Потокобезопасная in-memory fs.FS (LoadMemory / LoadTable)
 ├── tokenizer.go           # Lossless UTF-8 токенизатор (URL, email, теги, ударения, ЙЦУКЕН)
 ├── guard.go               # Защитный слой (артикулы, числа+единицы, римские, регистр, Mark)
@@ -241,14 +277,17 @@ ruspeller/
 ├── symspell.go            # Префиксный SymSpell (D<=2), Noisy Channel, повторы 3+
 ├── lm_bigram.go           # 48-битная биграммная таблица (5 байт/пара, 0 alloc), Stupid Backoff
 ├── segment.go             # Разделение 1→2, дефисы по словарю, склейка 2→1 и 3→1
-├── ruspell.go             # Engine, атомарные снимки (model, manifest), LoadFS/LoadTable, FixBatch
+├── ruspell.go             # Engine, снимки (model, manifest), LoadFS/LoadTable, FixBatch, Fingerprint
+├── capi/                  # Стабильный C-ABI (ABI=1): libruspell.h, capi.go, capi_consumer_test.c
+├── python/ruspell/        # Python-пакет (ctypes, 0 deps, _LOADED_PID fork guard, framed batch)
 ├── cmd/ruspell/           # Потоковый CLI: fix, layout, check --json, tsv --workers N, info, version
+├── cmd/ruspell-wasm/      # Профили WebAssembly: ruspell-thin.wasm и ruspell-core.wasm
 ├── model/                 # Модель 2026.11.3 (unigrams, valid_words.fc.gz, bigrams.tsv.gz, manifest, LICENSE)
 ├── assets/                # Акварельная обложка cover.jpg и Light/Dark SVG-графики README
-├── examples/              # 5 проверяемых Go-примеров (01..05) и Colab-тетрадка notebooks/
+├── examples/              # 7 проверяемых примеров (5 Go + 2 Python) и 2 Colab-тетрадки notebooks/
 ├── benchmarks/            # eval_ruspell, compare_models.py (v2.0), render_charts.py, RESULTS.md
 ├── tools/                 # build_model.py, update_manifest.py и release_check.py
-└── tests/                 # tests/golden/ (вкл. domain_clean, split_merge, 50 profiles), test_examples.py
+└── tests/                 # tests/golden/, test_python_api.py, test_wasm.py, test_manifest_tools.py, test_examples.py
 ```
 
 </details>
@@ -262,12 +301,14 @@ ruspeller/
 git clone https://github.com/DimaKorshikov/ruspeller.git
 cd ruspeller
 
-# Полный набор проверок (версии, SHA-256 и квантование модели, go vet, go test -race, примеры, CLI и тетрадки)
+# Полный набор проверок (версии/ABI, SHA-256 модели, go vet, go test -race, C-ABI gcc, Python fork/spawn, WASM, примеры и тетрадки)
 make release-check-strict
 make test
 
-# Сборка потокового CLI и перегенерация Light/Dark SVG-графиков
+# Сборка потокового CLI, разделяемой библиотеки, WASM-профилей и Light/Dark SVG-графиков
 make build-cli
+make build-lib
+make build-wasm
 make charts
 ```
 
@@ -278,7 +319,7 @@ make charts
 ## Границы проекта и документация
 
 `ruspell` придерживается принципа «не делать монстра» внутри экосистемы [rulemma](https://github.com/DimaKorshikov/rulemma):
-- **Внутри `ruspell`:** защита правильных слов, раскладка EN↔RU, опечатки (SymSpell + ЙЦУКЕН/фонетика + контекстные биграммы), склейки и разрывы слов, потоковый CLI, а в следующих выпусках — единый C-ABI (`v0.3`), Python/TS/PHP обёртки и WASM.
+- **Внутри `ruspell`:** защита правильных слов, раскладка EN↔RU, опечатки (SymSpell + ЙЦУКЕН/фонетика + контекстные биграммы), склейки и разрывы слов, потоковый CLI, единый C-ABI (`ABI=1`), Python `ctypes` (`0` зависимостей) и WebAssembly (`thin`/`core`).
 - **Вне `ruspell`:** морфология и склонение ([rulemma](https://github.com/DimaKorshikov/rulemma)), индексный фонетический поиск брендов ([rufuzzy](https://github.com/DimaKorshikov/rufuzzy)), нейросетевые трансформеры и стилистическая редактура.
 
 Документация и исследования:

@@ -85,6 +85,30 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
         if init_ver != go_ver:
             errors.append(f"Version mismatch: version.go={go_ver!r} != python/ruspell/__init__.py={init_ver!r}")
 
+    py_client_path = ROOT / "python/ruspell/client.py"
+    if py_client_path.exists():
+        py_client = py_client_path.read_text(encoding="utf-8")
+        m_cl = re.search(r'(?m)^PACKAGE_VERSION\s*=\s*"([^"]+)"', py_client)
+        cl_ver = m_cl.group(1) if m_cl else ""
+        if cl_ver != go_ver:
+            errors.append(f"Version mismatch: version.go={go_ver!r} != python/ruspell/client.py={cl_ver!r}")
+
+    c_hdr_path = ROOT / "capi/libruspell.h"
+    if c_hdr_path.exists():
+        c_hdr = c_hdr_path.read_text(encoding="utf-8")
+        m_cabi = re.search(r"(?m)^#define\s+RUSPELL_ABI_VERSION\s+(\d+)", c_hdr)
+        c_abi = int(m_cabi.group(1)) if m_cabi else -1
+        if c_abi != go_abi:
+            errors.append(f"ABI mismatch: version.go={go_abi} != capi/libruspell.h={c_abi}")
+
+    py_nat_path = ROOT / "python/ruspell/_native.py"
+    if py_nat_path.exists():
+        py_nat = py_nat_path.read_text(encoding="utf-8")
+        m_nabi = re.search(r"(?m)^EXPECTED_ABI_VERSION\s*=\s*(\d+)", py_nat)
+        n_abi = int(m_nabi.group(1)) if m_nabi else -1
+        if n_abi != go_abi:
+            errors.append(f"ABI mismatch: version.go={go_abi} != python/ruspell/_native.py={n_abi}")
+
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     if go_ver not in readme:
         errors.append(f"README.md does not mention current version {go_ver!r}")

@@ -1,0 +1,13 @@
+include LICENSE
+include THIRD_PARTY_LICENSES
+include README.md
+include CHANGELOG.md
+include go.mod
+include *.go
+include capi/capi.go
+include capi/libruspell.h
+include model/manifest.json
+include model/LICENSE
+include model/*.gz
+recursive-include python/ruspell *.py
+global-exclude *.so *.dylib *.dll *.wasm *.pyc __pycache__

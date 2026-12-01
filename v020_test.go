@@ -186,15 +186,15 @@ func TestBigramModelCompatibilityAndLoadTable(t *testing.T) {
 	// 2. Forward compatibility policy: model requiring engine_min_version > current Version is rejected
 	mFuture := map[string]any{
 		"schema_version":     1,
-		"model_version":      "2027.01.1",
-		"engine_min_version": "0.3.0",
+		"model_version":      "2099.01.1",
+		"engine_min_version": "99.0.0",
 		"files":              map[string]string{"unigrams": "unigrams.tsv"},
 		"counts":             map[string]int{"unigrams": 6},
 		"sha256":             map[string]string{"unigrams.tsv": sha(uniBytes)},
 	}
 	mFutureBytes, _ := json.Marshal(mFuture)
 	if _, err := LoadMemory(map[string][]byte{"manifest.json": mFutureBytes, "unigrams.tsv": uniBytes}); err == nil {
-		t.Fatalf("expected error for engine_min_version=0.3.0 on engine %s", Version)
+		t.Fatalf("expected error for engine_min_version=99.0.0 on engine %s", Version)
 	}
 
 	// 3. Overlay LoadTable("bigrams.tsv") preserves unigrams & valid_words across zero-copy clones

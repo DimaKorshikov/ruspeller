@@ -1,0 +1,242 @@
+/*
+ * Real C consumer integration test for capi/libruspell.h and libruspell.so.
+ * Compiled with: gcc -Wall -Wextra -Werror -pthread capi/capi_consumer_test.c -I capi -L python/ruspell -lruspell -Wl,-rpath,python/ruspell -o bin/capi_consumer_test
+ */
+#include "libruspell.h"
+
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void die(const char *msg) {
+    char *err = ruspell_last_error();
+    fprintf(stderr, "[capi_test] FAIL: %s (last_error=%s)\n", msg, err ? err : "(null)");
+    ruspell_free_str(err);
+    exit(1);
+}
+
+static void assert_eq_bytes(const char *label, const char *got, size_t got_len, const char *want, size_t want_len) {
+    if (got_len != want_len || (want_len > 0 && memcmp(got, want, want_len) != 0)) {
+        fprintf(stderr, "[capi_test] FAIL %s: got_len=%zu want_len=%zu got='%.*s' want='%.*s'\n",
+                label, got_len, want_len, (int)got_len, got ? got : "", (int)want_len, want);
+        exit(1);
+    }
+}
+
+static void write_u32_le(unsigned char *dst, uint32_t v) {
+    dst[0] = (unsigned char)(v & 0xFFu);
+    dst[1] = (unsigned char)((v >> 8) & 0xFFu);
+    dst[2] = (unsigned char)((v >> 16) & 0xFFu);
+    dst[3] = (unsigned char)((v >> 24) & 0xFFu);
+}
+
+static uint32_t read_u32_le(const unsigned char *src) {
+    return (uint32_t)src[0]
+         | ((uint32_t)src[1] << 8)
+         | ((uint32_t)src[2] << 16)
+         | ((uint32_t)src[3] << 24);
+}
+
+struct stress_arg {
+    int64_t handle;
+    int iters;
+};
+
+static void *stress_worker(void *arg) {
+    struct stress_arg *a = (struct stress_arg *)arg;
+    const char *sample = "ghbdtn, купитьтелефон и лампа 60 ват";
+    size_t slen = strlen(sample);
+    for (int i = 0; i < a->iters; i++) {
+        char *out = NULL;
+        size_t out_len = 0;
+        int rc = ruspell_fix(a->handle, sample, slen, 0, &out, &out_len);
+        if (rc == RUSPELL_OK) {
+            ruspell_free_str(out);
+        } else if (rc == RUSPELL_ERR_INVALID_HANDLE) {
+            /* Expected once another thread frees the handle */
+            if (out != NULL || out_len != 0) {
+                die("non-null output on invalid handle");
+            }
+        } else {
+            die("unexpected status code in concurrent fix/free stress");
+        }
+    }
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    const char *model_dir = (argc > 1) ? argv[1] : "model";
+
+    /* 1. ABI and version check before any other call */
+    if (ruspell_abi_version() != RUSPELL_ABI_VERSION) {
+        die("ABI version mismatch");
+    }
+    char *ver = ruspell_version();
+    if (!ver || strlen(ver) == 0) {
+        die("empty ruspell_version()");
+    }
+    printf("[capi_test] libruspell version=%s abi=%d\n", ver, ruspell_abi_version());
+    ruspell_free_str(ver);
+
+    /* 2. Layout-only engine without model */
+    int64_t h_thin = ruspell_new();
+    if (h_thin <= 0) die("ruspell_new() failed");
+    {
+        const char *in = "ghbdtn vbh";
+        const char *want = "привет мир";
+        char *out = NULL;
+        size_t out_len = 0;
+        if (ruspell_fix_layout(h_thin, in, strlen(in), &out, &out_len) != RUSPELL_OK) {
+            die("ruspell_fix_layout failed");
+        }
+        assert_eq_bytes("layout_thin", out, out_len, want, strlen(want));
+        ruspell_free_str(out);
+    }
+    ruspell_free_engine(h_thin);
+    ruspell_free_engine(h_thin); /* idempotent double free */
+
+    /* 3. Load full production model */
+    int64_t h = ruspell_load(model_dir, strlen(model_dir));
+    if (h <= 0) die("ruspell_load(model) failed");
+
+    /* 4. Stats JSON introspection */
+    {
+        char *stats = NULL;
+        size_t slen = 0;
+        if (ruspell_stats_json(h, &stats, &slen) != RUSPELL_OK || !stats || slen == 0) {
+            die("ruspell_stats_json failed");
+        }
+        if (!strstr(stats, "\"abi_version\":1") || !strstr(stats, "\"bigrams\":500000")) {
+            die("stats JSON missing expected abi_version or bigrams=500000");
+        }
+        ruspell_free_str(stats);
+    }
+
+    /* 5. Embedded NUL preservation (must NOT truncate at '\0'!) */
+    {
+        const char embedded[] = "купитьтелефон\0лампа 60 ват";
+        const size_t emb_len = sizeof(embedded) - 1;
+        const char want[] = "купить телефон\0лампа 60 ватт";
+        const size_t want_len = sizeof(want) - 1;
+        char *out = NULL;
+        size_t out_len = 0;
+        if (ruspell_fix(h, embedded, emb_len, 0, &out, &out_len) != RUSPELL_OK) {
+            die("ruspell_fix with embedded NUL failed");
+        }
+        assert_eq_bytes("embedded_nul", out, out_len, want, want_len);
+        ruspell_free_str(out);
+    }
+
+    /* 6. Invalid UTF-8 rejected cleanly with RUSPELL_ERR_UTF8 */
+    {
+        const char bad_utf8[3] = { (char)0xFF, (char)0xFE, 'a' };
+        char *out = NULL;
+        size_t out_len = 99;
+        int rc = ruspell_fix(h, bad_utf8, sizeof(bad_utf8), 0, &out, &out_len);
+        if (rc != RUSPELL_ERR_UTF8 || out != NULL || out_len != 0) {
+            die("invalid UTF-8 did not return RUSPELL_ERR_UTF8 with cleared outputs");
+        }
+    }
+
+    /* 7. Cross-language coordinate check: emoji + newline + multibyte Cyrillic */
+    {
+        const char *emoji_text = "\xF0\x9F\x9A\x80 Старт\nкупитьтелефон";
+        char *json_out = NULL;
+        size_t json_len = 0;
+        if (ruspell_check_json(h, emoji_text, strlen(emoji_text), 0, &json_out, &json_len) != RUSPELL_OK) {
+            die("ruspell_check_json failed");
+        }
+        /* "🚀 Старт\n" = 8 runes (pos=8), 9 UTF-16 code units (🚀 takes 2 -> utf16_pos=9), 16 UTF-8 bytes */
+        if (!strstr(json_out, "\"pos\":8") ||
+            !strstr(json_out, "\"utf16_pos\":9") ||
+            !strstr(json_out, "\"byte_start\":16") ||
+            !strstr(json_out, "\"corrected\":\"купить телефон\"")) {
+            fprintf(stderr, "[capi_test] unexpected check JSON: %s\n", json_out);
+            die("emoji/newline/cyrillic coordinate mismatch");
+        }
+        ruspell_free_str(json_out);
+    }
+
+    /* 8. Zero-copy whitelist + overrides JSON */
+    {
+        const char *wl = "макита\nсяоми\n";
+        int64_t h_wl = ruspell_with_whitelist(h, wl, strlen(wl));
+        if (h_wl <= 0) die("ruspell_with_whitelist failed");
+
+        const char *ov = "{\"ушм\": \"болгарка\"}";
+        int64_t h_ov = ruspell_with_overrides_json(h_wl, ov, strlen(ov));
+        if (h_ov <= 0) die("ruspell_with_overrides_json failed");
+
+        const char *in = "купить макита и ушм";
+        const char *want = "купить макита и болгарка";
+        char *out = NULL;
+        size_t out_len = 0;
+        if (ruspell_fix(h_ov, in, strlen(in), 0, &out, &out_len) != RUSPELL_OK) {
+            die("ruspell_fix on overlay handle failed");
+        }
+        assert_eq_bytes("overlay_fix", out, out_len, want, strlen(want));
+        ruspell_free_str(out);
+        ruspell_free_engine(h_ov);
+        ruspell_free_engine(h_wl);
+    }
+
+    /* 9. Framed binary batch (including multiline & NUL item) */
+    {
+        const char item0[] = "купитьтелефон\nвообщем незнаю";
+        const char item1[] = "привет\0лампа 60 ват";
+        const size_t len0 = sizeof(item0) - 1;
+        const size_t len1 = sizeof(item1) - 1;
+        size_t total = 4 + 4 + len0 + 4 + len1;
+        unsigned char *buf = (unsigned char *)malloc(total);
+        if (!buf) die("malloc failed");
+        size_t pos = 0;
+        write_u32_le(buf + pos, 2); pos += 4;
+        write_u32_le(buf + pos, (uint32_t)len0); pos += 4;
+        memcpy(buf + pos, item0, len0); pos += len0;
+        write_u32_le(buf + pos, (uint32_t)len1); pos += 4;
+        memcpy(buf + pos, item1, len1); pos += len1;
+
+        char *out = NULL;
+        size_t out_len = 0;
+        if (ruspell_fix_batch_framed(h, (const char *)buf, total, 0, 2, &out, &out_len) != RUSPELL_OK) {
+            die("ruspell_fix_batch_framed failed");
+        }
+        free(buf);
+        if (out_len < 4 || read_u32_le((const unsigned char *)out) != 2) {
+            die("bad batch output count");
+        }
+        size_t rpos = 4;
+        uint32_t olen0 = read_u32_le((const unsigned char *)out + rpos); rpos += 4;
+        const char want0[] = "купить телефон\nв общем не знаю";
+        assert_eq_bytes("batch_item0", out + rpos, olen0, want0, sizeof(want0) - 1);
+        rpos += olen0;
+        uint32_t olen1 = read_u32_le((const unsigned char *)out + rpos); rpos += 4;
+        const char want1[] = "привет\0лампа 60 ватт";
+        assert_eq_bytes("batch_item1", out + rpos, olen1, want1, sizeof(want1) - 1);
+        ruspell_free_str(out);
+    }
+
+    /* 10. Concurrent fix + free_engine thread safety stress */
+    {
+        int64_t h_stress = ruspell_with_whitelist(h, "брендик\n", 15);
+        if (h_stress <= 0) die("create stress handle failed");
+        pthread_t threads[4];
+        struct stress_arg arg = { .handle = h_stress, .iters = 60 };
+        for (int i = 0; i < 4; i++) {
+            if (pthread_create(&threads[i], NULL, stress_worker, &arg) != 0) {
+                die("pthread_create failed");
+            }
+        }
+        /* Free handle mid-flight while worker threads are calling ruspell_fix */
+        ruspell_free_engine(h_stress);
+        for (int i = 0; i < 4; i++) {
+            pthread_join(threads[i], NULL);
+        }
+    }
+
+    ruspell_free_engine(h);
+    printf("[capi_test] ALL 10 C-ABI CHECKS PASSED!\n");
+    return 0;
+}

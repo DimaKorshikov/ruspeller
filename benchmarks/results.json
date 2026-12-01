@@ -1,5 +1,5 @@
 {
-  "date": "2026-11-30",
+  "date": "2026-12-01",
   "evaluator_version": "2.0",
   "dataset_sha256": {
     "ruspellru_test.json": "e6435c9b0d0b78efea114856f9ba3ea7f89e3733d293e247edbb407b5f64d9c9",
@@ -8,7 +8,7 @@
     "ruspellru_train.json": "fb0eee97d0a4c6fe5d807ffe3888554bc6e88396b2acec3272b11884dd57e90b"
   },
   "environment": {
-    "ruspell_version": "0.2.0",
+    "ruspell_version": "0.3.0",
     "os": "Linux x86_64",
     "cpu": "AMD Ryzen 9 5950X 16-Core Processor",
     "go_version": "go version go1.23.4 linux/amd64",
@@ -19,11 +19,11 @@
     "bigrams": 500000,
     "delete_keys": 485811,
     "disk_mb": 4.82,
-    "load_ms": 1415.6,
+    "load_ms": 1379.1,
     "heap_alloc_mb": 36.3,
-    "heap_objects": 6442,
+    "heap_objects": 6444,
     "load_rss_mb": 42.45,
-    "peak_rss_mb": 82.29
+    "peak_rss_mb": 82.32
   },
   "dataset_overlap": {
     "ruspellgold_total": 1711,
@@ -39,7 +39,7 @@
     {
       "key": "unigrams_only",
       "label": "1. Только униграммы",
-      "words_per_sec": 299837.7,
+      "words_per_sec": 365839.7,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -76,7 +76,7 @@
     {
       "key": "plus_bigram_rerank",
       "label": "2. + Биграммный реранкинг опечаток",
-      "words_per_sec": 227875.1,
+      "words_per_sec": 324557.9,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -113,7 +113,7 @@
     {
       "key": "plus_split",
       "label": "3. + Разделение склеек и дефисы (1→2)",
-      "words_per_sec": 109344.8,
+      "words_per_sec": 332240.4,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -150,7 +150,7 @@
     {
       "key": "plus_merge",
       "label": "4. + Склейка разорванных слов (2→1, 3→1)",
-      "words_per_sec": 87470.9,
+      "words_per_sec": 234508.9,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -186,8 +186,8 @@
     },
     {
       "key": "full_v020",
-      "label": "5. + Контекстная правка редких слов (полный ruspell 0.2.0)",
-      "words_per_sec": 106198.0,
+      "label": "5. + Контекстная правка редких слов (полный ruspell 0.3.0)",
+      "words_per_sec": 202720.3,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -241,7 +241,7 @@
     "clean_broken_sentences": 0,
     "clean_broken_pct": 0.0,
     "clean_upper_95_pct": 0.148,
-    "words_per_sec": 740522.5,
+    "words_per_sec": 770984.8,
     "broken_examples": []
   },
   "fix_clean_benchmark": {
@@ -269,15 +269,15 @@
   "models": [
     {
       "key": "ruspell_safe",
-      "model": "ruspell 0.2.0 (Safe, Go)",
+      "model": "ruspell 0.3.0 (Safe, Go)",
       "status": "ok",
       "disk_mb": 4.82,
-      "load_ms": 1415.6,
+      "load_ms": 1379.1,
       "heap_alloc_mb": 36.3,
-      "heap_objects": 6442,
+      "heap_objects": 6444,
       "load_rss_mb": 42.45,
-      "peak_rss_mb": 82.29,
-      "words_per_sec": 192446.2,
+      "peak_rss_mb": 82.32,
+      "words_per_sec": 207726.3,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -351,15 +351,15 @@
     },
     {
       "key": "ruspell_balanced",
-      "model": "ruspell 0.2.0 (Balanced, Go)",
+      "model": "ruspell 0.3.0 (Balanced, Go)",
       "status": "ok",
       "disk_mb": 4.82,
-      "load_ms": 1695.1,
+      "load_ms": 1485.1,
       "heap_alloc_mb": 36.3,
       "heap_objects": 6438,
-      "load_rss_mb": 42.47,
-      "peak_rss_mb": 82.3,
-      "words_per_sec": 187159.1,
+      "load_rss_mb": 42.49,
+      "peak_rss_mb": 82.0,
+      "words_per_sec": 202245.3,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -497,10 +497,10 @@
       "model": "symspellpy 6.10 LookupCompound (униграммы + биграммы ruspell)",
       "status": "ok",
       "disk_mb": 3.07,
-      "load_ms": 6329.73,
-      "load_rss_mb": 210.45,
-      "peak_rss_mb": 215.03,
-      "words_per_sec": 1289.9,
+      "load_ms": 2045.93,
+      "load_rss_mb": 210.59,
+      "peak_rss_mb": 215.16,
+      "words_per_sec": 1415.3,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -558,10 +558,10 @@
       "model": "symspellpy 6.10 (на униграммах ruspell)",
       "status": "ok",
       "disk_mb": 0.29,
-      "load_ms": 1001.12,
-      "load_rss_mb": 136.59,
-      "peak_rss_mb": 137.68,
-      "words_per_sec": 64823.3,
+      "load_ms": 1109.4,
+      "load_rss_mb": 136.6,
+      "peak_rss_mb": 137.69,
+      "words_per_sec": 72664.2,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,

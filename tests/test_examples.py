@@ -56,6 +56,26 @@ EXPECTED_GO_OUTPUTS = {
     ],
 }
 
+EXPECTED_PY_OUTPUTS = {
+    "06_python_quickstart": [
+        "ABI=1",
+        "bigrams=500000",
+        "-> привет, купить телефон и в общем не знаю!",
+        "-> лампа 60 ватт и купить вату",
+        "-> купить xiaomi bosch iphone и RTX-4070",
+        "-> Пустая сума для хлеба висела на крюке.",
+        "utf16_pos=9",
+    ],
+    "07_python_batch_and_whitelist": [
+        "ghbdtn vbh -> привет мир",
+        "купитьтелефон и ушм макита -> купить телефон и болгарка макита",
+        "ктото ушел изза дождя -> кто-то ушел из-за дождя",
+        "в ме сте с кем нибудь -> вместе с кем-нибудь",
+        "лампа 60 ват и много фотографи -> лампа 60 ватт и много фотографий",
+        "TSV processed: rows=3, changed=3",
+    ],
+}
+
 
 class TestPublicExamples(unittest.TestCase):
     def test_go_examples_run(self) -> None:
@@ -137,6 +157,12 @@ class TestPublicExamples(unittest.TestCase):
                     0,
                     f"{script} failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
                 )
+                for needle in EXPECTED_PY_OUTPUTS.get(script.parent.name, []):
+                    self.assertIn(
+                        needle,
+                        proc.stdout,
+                        f"{script.parent.name} stdout missing expected snippet {needle!r}:\n{proc.stdout}",
+                    )
 
     def test_jupyter_notebooks_valid_when_present(self) -> None:
         nb_dir = EXAMPLES_DIR / "notebooks"

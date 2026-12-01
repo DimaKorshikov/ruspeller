@@ -164,6 +164,8 @@ type Correction struct {
 	Len        int            `json:"len"`
 	ByteStart  int            `json:"byte_start"`
 	ByteEnd    int            `json:"byte_end"`
+	UTF16Pos   int            `json:"utf16_pos"`
+	UTF16Len   int            `json:"utf16_len"`
 	Word       string         `json:"word"`
 	Corrected  string         `json:"corrected"`
 	Confidence float64        `json:"confidence"`

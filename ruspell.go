@@ -12,11 +12,13 @@ import (
 	"path"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ErrEmptyModelSource is returned by Load / LoadFS / LoadMemory when the source
@@ -950,6 +952,60 @@ func (e *Engine) WithOverrides(pairs map[string]string) *Engine {
 	return cp
 }
 
+func readOSFileLimited(filePath string, maxBytes int) ([]byte, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil {
+		if info.IsDir() {
+			return nil, fmt.Errorf("ruspell: %q is a directory", filePath)
+		}
+		if info.Size() > int64(maxBytes) {
+			return nil, fmt.Errorf("%w: %s compressed size %d exceeds limit %d", ErrModelLimitExceeded, filePath, info.Size(), maxBytes)
+		}
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxBytes {
+		return nil, fmt.Errorf("%w: %s size exceeds limit %d", ErrModelLimitExceeded, filePath, maxBytes)
+	}
+	return raw, nil
+}
+
+// WithWhitelistFile loads a plain or gzip-compressed newline/TSV word list from path
+// and returns a lightweight zero-copy clone of Engine sharing the base model arenas.
+func (e *Engine) WithWhitelistFile(filePath string) (*Engine, error) {
+	limits := activeLoadLimits
+	raw, err := readOSFileLimited(filePath, limits.maxCompressedBytes)
+	if err != nil {
+		return nil, fmt.Errorf("ruspell: read whitelist %q: %w", filePath, err)
+	}
+	words, err := parseWordList(raw, limits.maxListEntries, limits)
+	if err != nil {
+		return nil, fmt.Errorf("ruspell: parse whitelist %q: %w", filePath, err)
+	}
+	return e.WithWhitelist(words...), nil
+}
+
+// WithOverridesFile loads a plain or gzip-compressed TSV overrides file (src<TAB>dst)
+// and returns a lightweight zero-copy clone of Engine sharing the base model arenas.
+func (e *Engine) WithOverridesFile(filePath string) (*Engine, error) {
+	limits := activeLoadLimits
+	raw, err := readOSFileLimited(filePath, limits.maxCompressedBytes)
+	if err != nil {
+		return nil, fmt.Errorf("ruspell: read overrides %q: %w", filePath, err)
+	}
+	pairs, err := parseOverridesTSV(raw, limits.maxListEntries, limits)
+	if err != nil {
+		return nil, fmt.Errorf("ruspell: parse overrides %q: %w", filePath, err)
+	}
+	return e.WithOverrides(pairs), nil
+}
+
 // WithOptions returns a lightweight zero-copy clone of Engine with new default Options.
 func (e *Engine) WithOptions(opts Options) *Engine {
 	cp := e.shallowClone()
@@ -1501,6 +1557,26 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		return Result{Original: text, Corrected: text}
 	}
 
+	// Populate UTF-16 code-unit offsets (for JS/WASM/C#/Java consumers) in a single O(len(text)) pass.
+	utf16CursorByte := 0
+	utf16CursorPos := 0
+	for i := range corrections {
+		c := &corrections[i]
+		if c.ByteStart >= utf16CursorByte && c.ByteStart <= len(text) {
+			utf16CursorPos += countUTF16CodeUnits(text[utf16CursorByte:c.ByteStart])
+			utf16CursorByte = c.ByteStart
+		} else if c.ByteStart >= 0 && c.ByteStart <= len(text) {
+			utf16CursorPos = countUTF16CodeUnits(text[:c.ByteStart])
+			utf16CursorByte = c.ByteStart
+		}
+		c.UTF16Pos = utf16CursorPos
+		if c.ByteEnd >= c.ByteStart && c.ByteEnd <= len(text) {
+			c.UTF16Len = countUTF16CodeUnits(text[c.ByteStart:c.ByteEnd])
+		} else {
+			c.UTF16Len = countUTF16CodeUnits(c.Word)
+		}
+	}
+
 	// Reconstruct Corrected string losslessly using byte spans
 	var b strings.Builder
 	b.Grow(len(text) + 32)
@@ -1532,34 +1608,56 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 	}
 }
 
-// FixBatch processes a slice of texts concurrently across workers goroutines.
-// If workers <= 0, defaults to 1 for small batches and 4 for larger batches.
+func countUTF16CodeUnits(s string) int {
+	units := 0
+	for i := 0; i < len(s); {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r >= 0x10000 {
+			units += 2
+		} else {
+			units++
+		}
+		i += sz
+	}
+	return units
+}
+
+// FixBatch processes a slice of texts concurrently across workers goroutines using default engine options.
+// If workers <= 0, defaults to 1 for small batches and runtime.GOMAXPROCS(0) (capped at 16) for larger batches.
 func (e *Engine) FixBatch(texts []string, workers int) []string {
+	return e.FixBatchWithOptions(texts, e.opts, workers)
+}
+
+// FixBatchWithOptions processes a slice of texts concurrently across workers goroutines with explicit Options.
+func (e *Engine) FixBatchWithOptions(texts []string, opts Options, workers int) []string {
+	return runParallelStrings(texts, workers, func(s string) string {
+		return e.FixWithOptions(s, opts)
+	})
+}
+
+// FixLayoutBatch fixes EN↔RU keyboard layout across a slice of texts concurrently.
+func (e *Engine) FixLayoutBatch(texts []string, workers int) []string {
+	return runParallelStrings(texts, workers, e.FixLayout)
+}
+
+// CheckBatchWithOptions runs structured CheckWithOptions concurrently across a slice of texts
+// in deterministic input order (designed for batch HTTP API endpoints and large pipelines).
+func (e *Engine) CheckBatchWithOptions(texts []string, opts Options, workers int) []Result {
 	n := len(texts)
-	out := make([]string, n)
+	out := make([]Result, n)
 	if n == 0 {
 		return out
 	}
-	if workers <= 0 {
-		if n < 256 {
-			workers = 1
-		} else {
-			workers = 4
-		}
-	}
-	if workers == 1 || n < 64 {
+	wCount := resolveBatchWorkers(n, workers)
+	if wCount == 1 {
 		for i, t := range texts {
-			out[i] = e.Fix(t)
+			out[i] = e.CheckWithOptions(t, opts)
 		}
 		return out
 	}
-	if workers > n {
-		workers = n
-	}
-
 	var wg sync.WaitGroup
-	chunk := (n + workers - 1) / workers
-	for w := 0; w < workers; w++ {
+	chunk := (n + wCount - 1) / wCount
+	for w := 0; w < wCount; w++ {
 		start := w * chunk
 		if start >= n {
 			break
@@ -1572,7 +1670,119 @@ func (e *Engine) FixBatch(texts []string, workers int) []string {
 		go func(s, en int) {
 			defer wg.Done()
 			for i := s; i < en; i++ {
-				out[i] = e.Fix(texts[i])
+				out[i] = e.CheckWithOptions(texts[i], opts)
+			}
+		}(start, end)
+	}
+	wg.Wait()
+	return out
+}
+
+// Fingerprint returns a deterministic SHA-256 hex digest capturing the active engine version,
+// model manifest checksums, default options profile, and active whitelist/overrides layers.
+// Useful for cache invalidation in HTTP API responses and downstream batch pipelines.
+func (e *Engine) Fingerprint() string {
+	snap := e.snap.Load()
+	h := sha256.New()
+	fmt.Fprintf(h, "v=%s;abi=%d;schema=%d;profile=%s\n", Version, ABIVersion, ModelSchemaVersion, e.opts.Profile.String())
+	if snap != nil && snap.manifest != nil {
+		m := snap.manifest
+		fmt.Fprintf(h, "model=%s;min=%s\n", m.ModelVersion, m.EngineMinVersion)
+		fkeys := make([]string, 0, len(m.SHA256))
+		for k := range m.SHA256 {
+			fkeys = append(fkeys, k)
+		}
+		sort.Strings(fkeys)
+		for _, k := range fkeys {
+			fmt.Fprintf(h, "sha:%s=%s\n", k, m.SHA256[k])
+		}
+	} else if snap != nil && snap.model != nil {
+		biCnt := 0
+		if snap.model.bigrams != nil {
+			biCnt = snap.model.bigrams.Len()
+		}
+		fmt.Fprintf(h, "unigrams=%d;valid=%d;bigrams=%d\n",
+			snap.model.unigramCnt, snap.model.totalValidCount(), biCnt)
+	}
+	if len(e.whitelist) > 0 {
+		wl := make([]string, 0, len(e.whitelist))
+		for k := range e.whitelist {
+			wl = append(wl, k)
+		}
+		sort.Strings(wl)
+		for _, w := range wl {
+			fmt.Fprintf(h, "wl:%s\n", w)
+		}
+	}
+	if len(e.overrides) > 0 {
+		okeys := make([]string, 0, len(e.overrides))
+		for k := range e.overrides {
+			okeys = append(okeys, k)
+		}
+		sort.Strings(okeys)
+		for _, k := range okeys {
+			fmt.Fprintf(h, "ov:%s=%s\n", k, e.overrides[k])
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func resolveBatchWorkers(n, workers int) int {
+	if workers <= 0 {
+		if n < 256 {
+			workers = 1
+		} else {
+			workers = runtime.GOMAXPROCS(0)
+			if workers < 1 {
+				workers = 1
+			}
+			if workers > 16 {
+				workers = 16
+			}
+		}
+	}
+	if workers > 256 {
+		workers = 256
+	}
+	if workers == 1 || n < 64 {
+		return 1
+	}
+	if workers > n {
+		return n
+	}
+	return workers
+}
+
+func runParallelStrings(texts []string, workers int, fn func(string) string) []string {
+	n := len(texts)
+	out := make([]string, n)
+	if n == 0 {
+		return out
+	}
+	wCount := resolveBatchWorkers(n, workers)
+	if wCount == 1 {
+		for i, t := range texts {
+			out[i] = fn(t)
+		}
+		return out
+	}
+
+	var wg sync.WaitGroup
+	chunk := (n + wCount - 1) / wCount
+	for w := 0; w < wCount; w++ {
+		start := w * chunk
+		if start >= n {
+			break
+		}
+		end := start + chunk
+		if end > n {
+			end = n
+		}
+		wg.Add(1)
+		go func(s, en int) {
+			defer wg.Done()
+			for i := s; i < en; i++ {
+				out[i] = fn(texts[i])
 			}
 		}(start, end)
 	}

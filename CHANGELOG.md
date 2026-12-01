@@ -5,6 +5,32 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
+Стабильный кросс-языковой слой **C-ABI (`ABI=1`)**, нативный **Python-пакет `ruspell`** (`ctypes`, `0` pip-зависимостей) для промышленных пакетных и потоковых конвейеров и два профиля **WebAssembly** (`thin` и `core`). Качество и Zero-Harm сохранены 1-в-1 относительно `v0.2.0` (`RUSpellRU F1 60.52%`, `Broken 0.212%`; `MultidomainGold F1 49.41%`, `Broken 0.475%`), а пакетная обработка `fix_batch` из Python достигает **`1.27M слов/с`** (`90.8k строк/с`) на 50k строк.
+
+### Добавлено
+
+- **Стабильный C-ABI (`capi/libruspell.h`, `capi/capi.go`, `ABIVersion = 1`):**
+  - публичный C-заголовок `capi/libruspell.h` (под контролем git, исключён из `*.h`) с явными длинами буферов `(const char*, size_t)` и освобождением памяти строго через `ruspell_free_str()`;
+  - lossless-сохранение встроенных NUL-байтов (`\0`) в текстовых вызовах, запрет `\0` в путях, строгая проверка UTF-8 (`RUSPELL_ERR_UTF8`), идемпотентный `ruspell_free_engine()` под конкурентной нагрузкой;
+  - zero-copy оверлеи (`ruspell_with_whitelist`, `ruspell_with_whitelist_file`, `ruspell_with_overrides_json` с проверкой одиночных UTF-16 суррогатов, `ruspell_with_overrides_file`), интроспекция `ruspell_stats_json`;
+  - высокоскоростной бинарный framing для батчей (`ruspell_fix_batch_framed`, `ruspell_fix_layout_batch_framed` — безопасно для `\n`, `\t`, emoji и `\0`) и потоковый `ruspell_fix_tsv_file` с защитой `os.SameFile`;
+  - тест настоящего C-потребителя `capi/capi_consumer_test.c` (`cc -Wall -Wextra -Werror -pthread`, 10 проверок включая `pthreads`-стресс конкурентного `fix`/`free_engine`), встроенный в `make test-capi` и CI.
+- **Аддитивные расширения Go API (`options.go`, `ruspell.go`, 100% обратная совместимость с `v0.2.0`):**
+  - поля `Correction.UTF16Pos` и `Correction.UTF16Len` (вычисляются за один линейный проход `O(len(text))`, 0 аллокаций) для точной индексации в JS/WASM/C#/Java на тексте с emoji и переносами строк;
+  - `Engine.WithWhitelistFile`, `Engine.WithOverridesFile`, `Engine.FixBatchWithOptions`, `Engine.FixLayoutBatch`, `Engine.CheckBatchWithOptions` и детерминированный `Engine.Fingerprint()` (SHA-256 отпечаток версии, модели и оверлеев для HTTP API и инвалидации кешей).
+- **Нативный Python-пакет (`python/ruspell/`, `pyproject.toml`, `setup.py`, `MANIFEST.in`, `0` pip-зависимостей):**
+  - клиент `RuSpell` с context manager, строгой проверкой контракта (`abi_version`, `min_version`, `strict_version`, `version_info()`, `stats()`, `manifest`), keyword-only опциями, `fix`, `fix_layout`, `check`, `fix_batch`, `fix_layout_batch`, `fix_tsv`, zero-copy `with_whitelist*`/`with_overrides*`;
+  - защита от `os.fork()` после загрузки Go CGO (`_LOADED_PID` → явный `RuntimeError` без deadlock в дочернем процессе и безопасный `close()`/`__del__`), подтверждена подпроцессными тестами `fork` и `spawn` в `tests/test_python_api.py`;
+  - платформенный wheel (`py3-none-linux_x86_64`, `5.91 МиБ`, `platlib`-корень, строго одна копия `model/` + PEP 639 `license-files`), проверен установкой в чистый venv и запуском из `/tmp`.
+- **WebAssembly (`cmd/ruspell-wasm/`, `make build-wasm`, `tests/test_wasm.py`):**
+  - `ruspell-thin.wasm` (`0.85 МиБ` gzip-9 + `4.2 КиБ` `wasm_exec.js`): только раскладка `EN↔RU` и защитные правила, старт в браузерном Web Worker `42 мс`, первый ответ `8.3 мс`, память WASM `25.8 МиБ`;
+  - `ruspell-core.wasm` (`1.05 МиБ` gzip-9): мгновенный старт раскладки + загрузка таблиц модели по запросу в Web Worker (`ruspellInit`, `ruspellLoadTable`, `ruspellCall`); сквозная проверка координат `utf16_pos`/`utf16_len` в Node.js (`String.prototype.slice`) и Playwright Chromium.
+- **Примеры, тетрадка и CI:**
+  - запускаемые Python-примеры `examples/06_python_quickstart` и `examples/07_python_batch_and_whitelist`, 2-я Colab-тетрадка `examples/notebooks/02_python_bindings_and_batch.ipynb`, обновлённые `Makefile`, `.github/workflows/ci.yml` и расширенная проверка версий/ABI в `tools/release_check.py`;
+  - переносимость `tests/test_manifest_tools.py` для систем без Linux `RENAME_EXCHANGE` (закрыто P2 из аудита `v0.2.0`).
+
 ## [0.2.0] - 2026-11-30
 
 Контекстные биграммы без указателей GC, сегментация склеенных и разорванных слов (`1→2`, дефисы по словарю, `2→1` и `3→1`), 50 контрастных пар профилей `ProfileSafe` vs `ProfileBalanced` и потоковый CLI (`cmd/ruspell`). На независимых наборах `AI Forever SAGE` (оценщик `v2.0`) качество в `ProfileSafe` выросло с `46.35%` до **`60.52%` F1** (`Precision 78.58%`, `Broken Rate 0.212%`) на `RUSpellRU` и с `41.87%` до **`49.41%` F1** (`Precision 62.82%`, `Broken Rate 0.475%`) на `MultidomainGold` при установившемся RSS **`42.5 МиБ`** и скорости **`192 446 слов/с`**.
@@ -92,7 +118,8 @@
 - **Склейки и контекстные омофоны отложены в `v0.2.0`:** униграммный движок намеренно не меняет уже валидные слова (`не`/`ни`) и ещё не разделяет слитные фразы (`вообщем` → `в общем`, `ктото` → `кто-то`, `купитьтелефон` → `купить телефон`). Пропуски снижают Recall, а попытки исправить слитные несловарные токены одним словом (`wrong_fix`) вместе с единичными ложными правками (`broken_clean`) ограничивают Precision на `RUSpellRU test` уровнем `64.7%` на оценщике v1 (`69.4%` на оценщике v2 в `v0.1.1`) при очень низком `Broken Rate = 0.20–0.21%` на чистых словах.
 - **Приватные списки брендов строго вне репозитория:** открытый `ruspell` содержит только базовую защиту международных брендов, фонотактику и `TitleCase`/аббревиатурные правила; отраслевые списки подключаются извне через zero-copy `WithWhitelist` / `WithOverrides`.
 
-[Unreleased]: https://github.com/DimaKorshikov/ruspeller/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/DimaKorshikov/ruspeller/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/DimaKorshikov/ruspeller/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/DimaKorshikov/ruspeller/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/DimaKorshikov/ruspeller/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/DimaKorshikov/ruspeller/releases/tag/v0.1.0

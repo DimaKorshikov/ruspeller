@@ -2,9 +2,9 @@ package ruspell
 
 const (
 	// Version is the semantic version of the ruspell library.
-	Version = "0.2.0"
+	Version = "0.3.0"
 
-	// ABIVersion reserves the C-ABI contract version (to be exported by capi/libruspell starting in v0.3.0).
+	// ABIVersion is the C-ABI contract version exported by capi/libruspell.
 	// It is only incremented on breaking C-ABI changes.
 	ABIVersion = 1
 

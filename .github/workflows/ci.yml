@@ -22,6 +22,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Node.js (for WASM end-to-end verification)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Verify model manifest integrity (SHA-256 & counts)
         run: python3 tools/update_manifest.py --check
 
@@ -33,5 +38,11 @@ jobs:
           go vet ./...
           go test -count=1 -v -race ./...
 
-      - name: Run public example & notebook integration tests
+      - name: Build C-ABI shared library and run real C consumer test
+        run: make test-capi
+
+      - name: Build WASM profiles (thin & core)
+        run: make build-wasm
+
+      - name: Run Python API (fork/spawn/NUL), WASM, manifest & example integration tests
         run: make test-examples

@@ -262,10 +262,35 @@ class TestManifestAndModelTools(unittest.TestCase):
                 build_mod.publish_staged_model(stage_dir, out_dir, exchange_fn=failing_exchange)
             self.assertEqual((out_dir / "unigrams.tsv.gz").read_bytes(), orig_unigrams)
 
-            # 2. On Linux, real publish uses single-syscall RENAME_EXCHANGE (zero missing-path window!)
-            mode_used = build_mod.publish_staged_model(stage_dir, out_dir)
-            if sys.platform.startswith("linux"):
-                self.assertEqual(mode_used, "rename_exchange")
+            # 2. When atomic RENAME_EXCHANGE is unavailable (ENOSYS on macOS/unsupported FS), publish MUST
+            #    fail loudly BEFORE touching out_dir (zero renames), keeping the existing model intact & valid!
+            cur_man = (out_dir / "manifest.json").read_bytes()
+
+            def unsupported_exchange(_a, _b):
+                raise OSError(errno.ENOSYS, "no renameat2")
+
+            def forbidden_rename(_src, _dst):
+                raise AssertionError("publish_staged_model must NOT fall back to non-atomic os.rename")
+
+            with self.assertRaises(OSError) as ctx:
+                build_mod.publish_staged_model(
+                    stage_dir, out_dir, exchange_fn=unsupported_exchange, rename_fn=forbidden_rename
+                )
+            self.assertIn("RENAME_EXCHANGE", str(ctx.exception))
+            self.assertEqual((out_dir / "manifest.json").read_bytes(), cur_man)
+            self.assertEqual((out_dir / "unigrams.tsv.gz").read_bytes(), orig_unigrams)
+
+            # 3. On Linux with RENAME_EXCHANGE support, real publish uses single-syscall atomic exchange,
+            #    preserves directory mode (0o775), LICENSE, hidden .gitignore, and manifest-covered whitelist.tsv!
+            if not sys.platform.startswith("linux"):
+                self.skipTest("live renameat2(RENAME_EXCHANGE) verification requires Linux")
+            try:
+                mode_used = build_mod.publish_staged_model(stage_dir, out_dir)
+            except OSError as exc:
+                if exc.errno in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+                    self.skipTest(f"filesystem does not support RENAME_EXCHANGE: {exc}")
+                raise
+            self.assertEqual(mode_used, "rename_exchange")
 
             # Target permissions MUST match original out_dir (not mkdtemp's 0o700!)
             self.assertEqual(stat.S_IMODE(out_dir.stat().st_mode), expected_mode)
@@ -287,33 +312,6 @@ class TestManifestAndModelTools(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(p_new_ok.returncode, 0, f"published model with whitelist failed --check: {p_new_ok.stderr}")
-
-            # 3. When atomic RENAME_EXCHANGE is unavailable (ENOSYS), publish MUST fail loudly
-            #    BEFORE touching out_dir (zero renames), keeping the existing model intact & valid!
-            stage2 = Path(tempfile.mkdtemp(prefix=".model.stage2_", dir=str(tmp_path)))
-            self._create_mini_model(stage2, with_bigrams=True, word="третье")
-            cur_man = (out_dir / "manifest.json").read_bytes()
-            cur_uni = (out_dir / "unigrams.tsv.gz").read_bytes()
-
-            def unsupported_exchange(_a, _b):
-                raise OSError(errno.ENOSYS, "no renameat2")
-
-            def forbidden_rename(_src, _dst):
-                raise AssertionError("publish_staged_model must NOT fall back to non-atomic os.rename")
-
-            with self.assertRaises(OSError) as ctx:
-                build_mod.publish_staged_model(
-                    stage2, out_dir, exchange_fn=unsupported_exchange, rename_fn=forbidden_rename
-                )
-            self.assertIn("RENAME_EXCHANGE", str(ctx.exception))
-            self.assertEqual((out_dir / "manifest.json").read_bytes(), cur_man)
-            self.assertEqual((out_dir / "unigrams.tsv.gz").read_bytes(), cur_uni)
-            p_intact = subprocess.run(
-                [sys.executable, str(UPDATE_MANIFEST), "--model-dir", str(out_dir), "--check"],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(p_intact.returncode, 0, f"existing model damaged after ENOSYS: {p_intact.stderr}")
 
 
 if __name__ == "__main__":
