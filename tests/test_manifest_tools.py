@@ -109,7 +109,7 @@ class TestManifestAndModelTools(unittest.TestCase):
             )
 
             # Tampering manifest.json directly to invalid/downgraded versions MUST be caught by --check!
-            for bad_ver in ("0.1.0", "0.2.0-rc.1", "0.02.0", "0.\u0662.0", "0.2.9223372036854775808"):
+            for bad_ver in ("0.1.0", "0.2.0-rc.1", "0.02.0", "0.\u0662.0", "0.2.0-", "0.2.0-01"):
                 manifest["engine_min_version"] = bad_ver
                 (mdir / "manifest.json").write_text(
                     json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -131,7 +131,7 @@ class TestManifestAndModelTools(unittest.TestCase):
             self._create_mini_model(mdir, with_bigrams=True)
 
             # Direct calls to build_manifest (used by build_model.py too) must match Go parseSemVerStrict:
-            # ASCII digits only, 32-bit int ceiling, no leading zeros, prerelease < release.
+            # ASCII digits only, no leading zeros, prerelease < release, arbitrary-length numeric ordering.
             for bad_ver in (
                 "0.1.0",
                 "0.2.0-rc.1",
@@ -139,8 +139,6 @@ class TestManifestAndModelTools(unittest.TestCase):
                 "0.2.0+",
                 " 0.2.0",
                 "0.\u0662.0",               # Arabic-Indic digit two (must NOT be accepted as ASCII digit)
-                "0.2.9223372036854775808",  # overflows Go strconv.Atoi on amd64
-                "0.2.2147483648",           # exceeds 32-bit signed int limit
                 "0.2.0-0\u0661",            # non-ASCII digit in prerelease
                 "0.2.0+ok\n.next",          # embedded LF inside build metadata
                 "0.2.0-rc\n.1",             # embedded LF inside prerelease
@@ -148,11 +146,15 @@ class TestManifestAndModelTools(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=f"build_manifest should reject {bad_ver!r}"):
                     update_manifest.build_manifest(mdir, engine_min_version=bad_ver)
 
-            # Valid SemVer with build metadata >= 0.2.0 MUST succeed
+            # Valid SemVer with build metadata and arbitrary-length numeric components MUST succeed
             m = update_manifest.build_manifest(mdir, engine_min_version="0.2.0+build.1")
             self.assertEqual(m["engine_min_version"], "0.2.0+build.1")
             self.assertEqual(update_manifest.compare_semver("0.2.0-rc.1", "0.2.0"), -1)
             self.assertEqual(update_manifest.compare_semver("0.2.0+meta", "0.2.0"), 0)
+            self.assertEqual(update_manifest.compare_semver("2147483648.0.0", "2147483647.9.9"), 1)
+            huge_a = "0.2.0-" + ("9" * 4999) + "8"
+            huge_b = "0.2.0-" + ("9" * 5000)
+            self.assertEqual(update_manifest.compare_semver(huge_a, huge_b), -1)
 
     def test_build_model_missing_bigrams_and_bad_engine_min_fail_before_writing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

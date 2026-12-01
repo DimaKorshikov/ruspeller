@@ -381,6 +381,50 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
 
             self.assertTrue(_stat.S_ISFIFO(os.lstat(fifo_path).st_mode), "FIFO was clobbered!")
 
+            # 3. Concurrent permission tightening (0644 -> 0600) while fix_tsv is running MUST NOT
+            # publish a 0644 file: fix_tsv aborts safely and preserves the tightened 0600 original.
+            import threading as _th
+            import time as _time
+
+            big_in = tmp_path / "big_in.tsv"
+            big_in.write_text(
+                "".join(f"{i}\tкупитьтелефон и лампа 60 ват\n" for i in range(4000)),
+                encoding="utf-8",
+            )
+            race_out = tmp_path / "race_out.tsv"
+            race_out.write_text("OLD_CONTENT\n", encoding="utf-8")
+            os.chmod(race_out, 0o644)
+
+            stop_watch = _th.Event()
+            tightened = _th.Event()
+
+            def _tighten_when_tmp_appears() -> None:
+                while not stop_watch.is_set():
+                    if list(tmp_path.glob(".ruspell-tsv-*.tmp")):
+                        os.chmod(race_out, 0o600)
+                        tightened.set()
+                        return
+                    _time.sleep(0.001)
+
+            watcher = _th.Thread(target=_tighten_when_tmp_appears, daemon=True)
+            watcher.start()
+            try:
+                err_caught = False
+                try:
+                    self.sp.fix_tsv(big_in, race_out, col=1, workers=1)
+                except OSError:
+                    err_caught = True
+            finally:
+                stop_watch.set()
+                watcher.join(timeout=5)
+
+            self.assertTrue(tightened.is_set(), "watcher did not observe temp file during fix_tsv")
+            final_mode = _stat.S_IMODE(os.stat(race_out).st_mode)
+            self.assertEqual(final_mode, 0o600, f"concurrent 0644->0600 tightening was reverted to {oct(final_mode)}")
+            if err_caught:
+                self.assertEqual(race_out.read_text(encoding="utf-8"), "OLD_CONTENT\n")
+            self.assertEqual(list(tmp_path.glob(".ruspell-tsv-*.tmp")), [])
+
     def test_batch_and_tsv_boundary_checks(self) -> None:
         # workers <= 0 uses auto parallelism cleanly
         self.assertEqual(self.sp.fix_batch(["ghbdtn"], workers=-1), ["привет"])

@@ -814,38 +814,38 @@ func processTSVRow(eng *ruspell.Engine, opts ruspell.Options, line string, col i
 	return strings.Join(fields, "\t"), changed
 }
 
-// validateRegularOutTarget inspects an existing outP and rejects directories,
+// inspectRegularOutTarget inspects an existing outP and rejects directories,
 // special files (FIFO, socket, device, dangling/special symlink targets), and
-// in-place overwrites of inInfo. Returns (exists, existingPerm, statusCode, err).
-func validateRegularOutTarget(outP string, inInfo os.FileInfo) (bool, os.FileMode, int, error) {
+// in-place overwrites of inInfo. Returns (exists, fileInfo, statusCode, err).
+func inspectRegularOutTarget(outP string, inInfo os.FileInfo) (bool, os.FileInfo, int, error) {
 	linfo, lerr := os.Lstat(outP)
 	if lerr != nil {
 		if errors.Is(lerr, os.ErrNotExist) {
-			return false, 0, statusOK, nil
+			return false, nil, statusOK, nil
 		}
-		return false, 0, statusIOErr, lerr
+		return false, nil, statusIOErr, lerr
 	}
 	info := linfo
 	if linfo.Mode()&os.ModeSymlink != 0 {
 		sinfo, serr := os.Stat(outP)
 		if serr != nil {
 			if errors.Is(serr, os.ErrNotExist) {
-				return false, 0, statusInvalidArg, fmt.Errorf("output path %q is a dangling symlink", outP)
+				return false, nil, statusInvalidArg, fmt.Errorf("output path %q is a dangling symlink", outP)
 			}
-			return false, 0, statusIOErr, serr
+			return false, nil, statusIOErr, serr
 		}
 		info = sinfo
 	}
 	if info.IsDir() {
-		return false, 0, statusInvalidArg, fmt.Errorf("output path %q is a directory", outP)
+		return false, nil, statusInvalidArg, fmt.Errorf("output path %q is a directory", outP)
 	}
 	if !info.Mode().IsRegular() {
-		return false, 0, statusInvalidArg, fmt.Errorf("output path %q is not a regular file", outP)
+		return false, nil, statusInvalidArg, fmt.Errorf("output path %q is not a regular file", outP)
 	}
 	if os.SameFile(inInfo, info) {
-		return false, 0, statusInvalidArg, fmt.Errorf("refusing to overwrite input file in place: %q", outP)
+		return false, nil, statusInvalidArg, fmt.Errorf("refusing to overwrite input file in place: %q", outP)
 	}
-	return true, info.Mode().Perm(), statusOK, nil
+	return true, info, statusOK, nil
 }
 
 // resolveUmaskFilePerm computes the default permission bits for a newly created file
@@ -935,7 +935,7 @@ func ruspell_fix_tsv_file(
 		setErr(fmt.Errorf("input path %q is a directory", inP))
 		return statusInvalidArg
 	}
-	hadExistingOut, existingPerm, targetSt, targetErr := validateRegularOutTarget(outP, inInfo)
+	hadExistingOut, initOutInfo, targetSt, targetErr := inspectRegularOutTarget(outP, inInfo)
 	if targetErr != nil {
 		setErr(targetErr)
 		return C.int(targetSt)
@@ -958,8 +958,31 @@ func ruspell_fix_tsv_file(
 	}()
 
 	commitTemp := func() int {
-		targetPerm := existingPerm
-		if !hadExistingOut {
+		// Re-inspect destination BEFORE widening permissions on the private (0600) temp file.
+		// Abort safely if destination appeared, disappeared, was replaced, or had its mode changed
+		// concurrently (e.g. owner tightened 0644 -> 0600 while fix_tsv was running).
+		curExists, curInfo, vst, verr := inspectRegularOutTarget(outP, inInfo)
+		if verr != nil {
+			setErr(verr)
+			return vst
+		}
+		var targetPerm os.FileMode
+		if hadExistingOut {
+			if !curExists || !os.SameFile(initOutInfo, curInfo) {
+				setErr(fmt.Errorf("output file %q was replaced or removed concurrently during processing", outP))
+				return statusIOErr
+			}
+			if curInfo.Mode().Perm() != initOutInfo.Mode().Perm() {
+				setErr(fmt.Errorf("output file %q permissions changed concurrently during processing (%04o -> %04o)",
+					outP, initOutInfo.Mode().Perm(), curInfo.Mode().Perm()))
+				return statusIOErr
+			}
+			targetPerm = curInfo.Mode().Perm()
+		} else {
+			if curExists {
+				setErr(fmt.Errorf("output file %q appeared concurrently during processing", outP))
+				return statusIOErr
+			}
 			p, perr := resolveUmaskFilePerm(outDir)
 			if perr != nil {
 				setErr(perr)
@@ -974,10 +997,6 @@ func ruspell_fix_tsv_file(
 		if cerr := outFile.Close(); cerr != nil {
 			setErr(cerr)
 			return statusIOErr
-		}
-		if _, _, vst, verr := validateRegularOutTarget(outP, inInfo); verr != nil {
-			setErr(verr)
-			return vst
 		}
 		if rerr := os.Rename(tmpPath, outP); rerr != nil {
 			setErr(rerr)
