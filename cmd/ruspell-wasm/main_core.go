@@ -43,7 +43,12 @@ func isPlainJSObject(v js.Value) bool {
 	if v.IsNull() || v.IsUndefined() || v.Type() != js.TypeObject {
 		return false
 	}
-	return !js.Global().Get("Array").Call("isArray", v).Bool()
+	objCtor := js.Global().Get("Object")
+	proto := objCtor.Call("getPrototypeOf", v)
+	if proto.IsNull() {
+		return true
+	}
+	return proto.Equal(objCtor.Get("prototype"))
 }
 
 func validateUint8Array(v js.Value, maxBytes int) (int, error) {

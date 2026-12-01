@@ -40,9 +40,6 @@ DEFAULT_FIX_BATCH_CHUNK_SIZE = 8192
 DEFAULT_LAYOUT_BATCH_CHUNK_SIZE = 16384
 
 
-_MAX_SEMVER_CORE_INT = (1 << 31) - 1
-
-
 def _is_ascii_digits(s: str) -> bool:
     return bool(s) and all("0" <= ch <= "9" for ch in s)
 
@@ -54,7 +51,16 @@ def _is_valid_semver_ident(s: str) -> bool:
     )
 
 
-def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
+def _compare_ascii_num(a: str, b: str) -> int:
+    """Overflow-safe comparison of arbitrary-length non-negative ASCII integers without leading zeros."""
+    if len(a) != len(b):
+        return -1 if len(a) < len(b) else 1
+    if a == b:
+        return 0
+    return -1 if a < b else 1
+
+
+def parse_semver_strict(v: str) -> tuple[str, str, str, tuple[str, ...]]:
     """Strict SemVer 2.0.0 parser matching Go parseSemVerStrict in ruspell.go (ASCII only)."""
     if not isinstance(v, str) or not v or v.strip() != v:
         raise ValueError(f"invalid semver {v!r}: empty or unexpected whitespace")
@@ -81,25 +87,22 @@ def parse_semver_strict(v: str) -> tuple[int, int, int, tuple[str, ...]]:
     parts = s.split(".")
     if len(parts) != 3:
         raise ValueError(f"invalid semver {v!r}: expected MAJOR.MINOR.PATCH")
-    nums: list[int] = []
     for p in parts:
         if not _is_ascii_digits(p):
             raise ValueError(f"invalid semver {v!r}: non-ASCII-numeric core component {p!r}")
         if len(p) > 1 and p[0] == "0":
             raise ValueError(f"invalid semver {v!r}: leading zero in {p!r}")
-        val = int(p)
-        if val > _MAX_SEMVER_CORE_INT:
-            raise ValueError(f"invalid semver {v!r}: core component {p!r} exceeds 32-bit int limit")
-        nums.append(val)
-    return nums[0], nums[1], nums[2], pre_parts
+    return parts[0], parts[1], parts[2], pre_parts
 
 
 def compare_semver(a: str, b: str) -> int:
     """SemVer 2.0.0 precedence comparison matching Go engineSatisfiesMinVersion (-1, 0, +1)."""
     amaj, amin, apat, apre = parse_semver_strict(a)
     bmaj, bmin, bpat, bpre = parse_semver_strict(b)
-    if (amaj, amin, apat) != (bmaj, bmin, bpat):
-        return -1 if (amaj, amin, apat) < (bmaj, bmin, bpat) else 1
+    for ca, cb in ((amaj, bmaj), (amin, bmin), (apat, bpat)):
+        c = _compare_ascii_num(ca, cb)
+        if c != 0:
+            return c
     if not apre and not bpre:
         return 0
     if not apre:
@@ -111,7 +114,7 @@ def compare_semver(a: str, b: str) -> int:
             continue
         a_num, b_num = _is_ascii_digits(ai), _is_ascii_digits(bi)
         if a_num and b_num:
-            return -1 if int(ai) < int(bi) else 1
+            return _compare_ascii_num(ai, bi)
         if a_num != b_num:
             return -1 if a_num else 1
         return -1 if ai < bi else 1

@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -784,18 +783,35 @@ func isAllDigits(s string) bool {
 	return true
 }
 
-func parseSemVerStrict(v string) (int, int, int, []string, error) {
+func compareNumericIdent(a, b string) int {
+	// Overflow-safe comparison of arbitrary-length non-negative ASCII integers without leading zeros.
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+
+func parseSemVerStrict(v string) (string, string, string, []string, error) {
 	s := v
 	if s == "" || strings.TrimSpace(s) != s {
-		return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: unexpected whitespace", v)
+		return "", "", "", nil, fmt.Errorf("invalid semver %q: unexpected whitespace", v)
 	}
 	if coreAndPre, build, hasPlus := strings.Cut(s, "+"); hasPlus {
 		if build == "" {
-			return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: empty build metadata", v)
+			return "", "", "", nil, fmt.Errorf("invalid semver %q: empty build metadata", v)
 		}
 		for _, id := range strings.Split(build, ".") {
 			if !isValidSemVerIdent(id, false) {
-				return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: bad build metadata %q", v, id)
+				return "", "", "", nil, fmt.Errorf("invalid semver %q: bad build metadata %q", v, id)
 			}
 		}
 		s = coreAndPre
@@ -804,43 +820,39 @@ func parseSemVerStrict(v string) (int, int, int, []string, error) {
 	var preParts []string
 	if hasPre {
 		if pre == "" {
-			return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: empty prerelease", v)
+			return "", "", "", nil, fmt.Errorf("invalid semver %q: empty prerelease", v)
 		}
 		preParts = strings.Split(pre, ".")
 		for _, id := range preParts {
 			if !isValidSemVerIdent(id, true) {
-				return 0, 0, 0, nil, fmt.Errorf("invalid semver %q: bad prerelease %q", v, id)
+				return "", "", "", nil, fmt.Errorf("invalid semver %q: bad prerelease %q", v, id)
 			}
 		}
 	}
 	parts := strings.Split(core, ".")
 	if len(parts) != 3 {
-		return 0, 0, 0, nil, fmt.Errorf("invalid semver %q", v)
+		return "", "", "", nil, fmt.Errorf("invalid semver %q", v)
 	}
-	parseNonNeg := func(p string) (int, error) {
+	validateCoreNum := func(p string) (string, error) {
 		if p == "" || !isAllDigits(p) {
-			return 0, fmt.Errorf("invalid semver %q", v)
+			return "", fmt.Errorf("invalid semver %q", v)
 		}
 		if len(p) > 1 && p[0] == '0' {
-			return 0, fmt.Errorf("invalid semver %q: leading zero", v)
+			return "", fmt.Errorf("invalid semver %q: leading zero", v)
 		}
-		n, err := strconv.Atoi(p)
-		if err != nil || n < 0 {
-			return 0, fmt.Errorf("invalid semver %q", v)
-		}
-		return n, nil
+		return p, nil
 	}
-	maj, err := parseNonNeg(parts[0])
+	maj, err := validateCoreNum(parts[0])
 	if err != nil {
-		return 0, 0, 0, nil, err
+		return "", "", "", nil, err
 	}
-	min, err := parseNonNeg(parts[1])
+	min, err := validateCoreNum(parts[1])
 	if err != nil {
-		return 0, 0, 0, nil, err
+		return "", "", "", nil, err
 	}
-	pat, err := parseNonNeg(parts[2])
+	pat, err := validateCoreNum(parts[2])
 	if err != nil {
-		return 0, 0, 0, nil, err
+		return "", "", "", nil, err
 	}
 	return maj, min, pat, preParts, nil
 }
@@ -853,17 +865,7 @@ func compareSemVerPrerelease(a, b []string) int {
 		aNum := isAllDigits(a[i])
 		bNum := isAllDigits(b[i])
 		if aNum && bNum {
-			// Overflow-safe comparison of arbitrary-length non-negative integers without leading zeros
-			if len(a[i]) != len(b[i]) {
-				if len(a[i]) < len(b[i]) {
-					return -1
-				}
-				return 1
-			}
-			if a[i] < b[i] {
-				return -1
-			}
-			return 1
+			return compareNumericIdent(a[i], b[i])
 		}
 		if aNum != bNum {
 			// SemVer 2.0: numeric identifiers always have lower precedence than non-numeric
@@ -895,14 +897,14 @@ func engineSatisfiesMinVersion(engineVer, minVer string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if emaj != mmaj {
-		return emaj > mmaj, nil
+	if c := compareNumericIdent(emaj, mmaj); c != 0 {
+		return c > 0, nil
 	}
-	if emin != mmin {
-		return emin > mmin, nil
+	if c := compareNumericIdent(emin, mmin); c != 0 {
+		return c > 0, nil
 	}
-	if epat != mpat {
-		return epat > mpat, nil
+	if c := compareNumericIdent(epat, mpat); c != 0 {
+		return c > 0, nil
 	}
 	// Release > prerelease on equal core version (SemVer 2.0)
 	if len(epre) == 0 && len(mpre) == 0 {

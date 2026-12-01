@@ -850,11 +850,11 @@
       "fix_layout_batch_words_per_sec": 3536400
     },
     "wasm_artifacts": {
-      "thin_raw_bytes": 3149567,
-      "thin_gzip9_bytes": 891493,
+      "thin_raw_bytes": 3149439,
+      "thin_gzip9_bytes": 891373,
       "thin_gzip9_mib": 0.85,
-      "core_raw_bytes": 4019745,
-      "core_gzip9_bytes": 1117297,
+      "core_raw_bytes": 4018872,
+      "core_gzip9_bytes": 1117095,
       "core_gzip9_mib": 1.07,
       "model_files_mib": 4.82
     },

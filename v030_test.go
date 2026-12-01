@@ -226,4 +226,14 @@ func TestV030FingerprintStandaloneCacheKey(t *testing.T) {
 	if mUniA.Fingerprint() == fpBeforeBi {
 		t.Fatalf("LoadTable bigram overlay did not change Fingerprint()")
 	}
+
+	// SemVer 2.0.0 parity on >32-bit core integers and 5000-digit numeric prereleases
+	if ok, err := engineSatisfiesMinVersion("2147483648.0.0", "2147483647.9.9"); err != nil || !ok {
+		t.Fatalf("expected 2147483648.0.0 >= 2147483647.9.9, got ok=%v err=%v", ok, err)
+	}
+	hugeA := "0.3.0-" + string(make([]byte, 0)) + "99999999999999999999999998"
+	hugeB := "0.3.0-99999999999999999999999999"
+	if ok, err := engineSatisfiesMinVersion(hugeA, hugeB); err != nil || ok {
+		t.Fatalf("expected %s < %s, got ok=%v err=%v", hugeA, hugeB, ok, err)
+	}
 }

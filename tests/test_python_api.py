@@ -284,6 +284,12 @@ else:
 
         self.assertEqual(compare_semver("0.3.0+build.1", "0.3.0+build.2"), 0)
         self.assertEqual(compare_semver("0.3.0+01", "0.3.0"), 0)
+        # Arbitrary-length core and prerelease integers match Go without 32-bit or int-str-digits limits
+        self.assertEqual(compare_semver("2147483648.0.0", "2147483647.9.9"), 1)
+        huge_a = "0.3.0-" + ("9" * 4999) + "8"
+        huge_b = "0.3.0-" + ("9" * 5000)
+        self.assertEqual(compare_semver(huge_a, huge_b), -1)
+        self.assertEqual(compare_semver(huge_b, "0.3.0"), -1)
 
         for bad in (
             "",
@@ -337,6 +343,44 @@ else:
                 leftovers = list(tmp_path.glob(".ruspell-tsv-*.tmp"))
                 self.assertEqual(leftovers, [], f"temp file leaked after failed fix_tsv (workers={w})")
 
+    @unittest.skipUnless(hasattr(os, "umask") and hasattr(os, "mkfifo"), "POSIX umask/mkfifo only")
+    def test_fix_tsv_respects_umask_and_rejects_fifo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            in_tsv = tmp_path / "in.tsv"
+            in_tsv.write_text("1\tкупитьтелефон\n", encoding="utf-8")
+
+            # 1. Subprocess with strict umask 0077: new output MUST NOT become world/group-readable
+            out_077 = tmp_path / "out_077.tsv"
+            out_022 = tmp_path / "out_022.tsv"
+            script = f"""
+import os, stat, sys
+sys.path.insert(0, {str(PY_DIR)!r})
+from ruspell import RuSpell
+
+with RuSpell({str(ROOT / "model")!r}) as sp:
+    os.umask(0o077)
+    sp.fix_tsv({str(in_tsv)!r}, {str(out_077)!r}, col=1, workers=1)
+    mode_077 = stat.S_IMODE(os.stat({str(out_077)!r}).st_mode)
+    assert mode_077 == 0o600, f"expected 0600 under umask 0077, got {{oct(mode_077)}}"
+
+    os.umask(0o022)
+    sp.fix_tsv({str(in_tsv)!r}, {str(out_022)!r}, col=1, workers=2)
+    mode_022 = stat.S_IMODE(os.stat({str(out_022)!r}).st_mode)
+    assert mode_022 == 0o644, f"expected 0644 under umask 0022, got {{oct(mode_022)}}"
+"""
+            proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, f"umask test failed: stdout={proc.stdout!r} stderr={proc.stderr!r}")
+
+            # 2. Existing FIFO target MUST be rejected and preserved intact
+            fifo_path = tmp_path / "target.fifo"
+            os.mkfifo(fifo_path)
+            with self.assertRaises(ValueError):
+                self.sp.fix_tsv(in_tsv, fifo_path, col=1, workers=1)
+            import stat as _stat
+
+            self.assertTrue(_stat.S_ISFIFO(os.lstat(fifo_path).st_mode), "FIFO was clobbered!")
+
     def test_batch_and_tsv_boundary_checks(self) -> None:
         # workers <= 0 uses auto parallelism cleanly
         self.assertEqual(self.sp.fix_batch(["ghbdtn"], workers=-1), ["привет"])
@@ -349,6 +393,21 @@ else:
             self.sp.fix_tsv("in.tsv", "out.tsv", col=-1)
         with self.assertRaises(ValueError):
             encode_framed_batch(["x" * (MAX_SINGLE_INPUT_BYTES + 1)])
+        # Oversized declared count in tiny framed buffer MUST fail before allocating slice
+        import ctypes as _ct
+        import struct as _st
+
+        lib = ruspell._native.get_native_lib()
+        tiny_bad = _st.pack("<I", 2_000_000)
+        out_p = _ct.c_void_p()
+        out_n = _ct.c_size_t()
+        rc = int(
+            lib._lib.ruspell_fix_batch_framed(
+                self.sp._handle, tiny_bad, len(tiny_bad), 0, 1, _ct.byref(out_p), _ct.byref(out_n)
+            )
+        )
+        self.assertEqual(rc, ruspell._native.RUSPELL_ERR_INVALID_ARG)
+        self.assertIsNone(out_p.value)
 
     def test_native_shared_library_hygiene_no_main_no_checkout_path(self) -> None:
         lib_path = ruspell.find_shared_library()

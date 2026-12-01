@@ -155,17 +155,36 @@ async function boot(wasmFile) {
     throw new Error("request object failed: " + JSON.stringify(optObj));
   }
 
-  // P1 #4 regression: invalid argument types (ArrayBuffer) and oversize payloads MUST return JSON errors
-  // without crashing the Go WASM runtime in the Worker!
+  // P1 #4 & Pass 2 P1 #2 regression: invalid argument types (both nested and top-level ArrayBuffer/TypedArray/Array)
+  // and oversize payloads MUST return JSON errors without crashing OR resetting active engine state!
+  const ovSet = JSON.parse(globalThis.ruspellCall("with_overrides", '{"слово":"один"}'));
+  if (!ovSet.ok) throw new Error("with_overrides failed: " + JSON.stringify(ovSet));
+  const statsBefore = JSON.parse(globalThis.ruspellCall("stats"));
+  const fpBefore = statsBefore.data.fingerprint;
+  if (JSON.parse(globalThis.ruspellCall("fix", "слово")).data !== "один") {
+    throw new Error("override did not take effect before negative tests");
+  }
+
   const badBuf = new ArrayBuffer(16);
   const badLoad = JSON.parse(globalThis.ruspellLoadTable("bigrams.tsv.gz", badBuf));
   if (badLoad.ok) throw new Error("expected error for ArrayBuffer in ruspellLoadTable");
-  const badInit = JSON.parse(globalThis.ruspellInit({ "unigrams.tsv.gz": badBuf }));
-  if (badInit.ok) throw new Error("expected error for ArrayBuffer in ruspellInit");
+  const badInitNested = JSON.parse(globalThis.ruspellInit({ "unigrams.tsv.gz": badBuf }));
+  if (badInitNested.ok) throw new Error("expected error for nested ArrayBuffer in ruspellInit");
+  for (const badTop of [badBuf, new Uint8Array(16), []]) {
+    const rBadTop = JSON.parse(globalThis.ruspellInit(badTop));
+    if (rBadTop.ok) throw new Error("expected error for non-plain top-level arg in ruspellInit");
+  }
   const oversize = JSON.parse(globalThis.ruspellInit({ "unigrams.tsv.gz": new Uint8Array(33 * 1024 * 1024) }));
   if (oversize.ok) throw new Error("expected error for >32 MiB payload in ruspellInit");
 
-  // Confirm Go WASM runtime survived all invalid calls and still works cleanly
+  // Confirm Go WASM runtime survived all invalid calls AND kept engine fingerprint & overrides intact!
+  const statsAfter = JSON.parse(globalThis.ruspellCall("stats"));
+  if (statsAfter.data.fingerprint !== fpBefore) {
+    throw new Error(`ruspellInit bad args clobbered engine fingerprint: ${statsAfter.data.fingerprint} != ${fpBefore}`);
+  }
+  if (JSON.parse(globalThis.ruspellCall("fix", "слово")).data !== "один") {
+    throw new Error("ruspellInit bad args reset active overrides");
+  }
   const afterErr = JSON.parse(globalThis.ruspellCall("fix", "купитьтелефон"));
   if (!afterErr.ok || afterErr.data !== "купить телефон") {
     throw new Error("WASM runtime did not survive bad argument calls: " + JSON.stringify(afterErr));

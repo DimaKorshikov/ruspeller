@@ -38,8 +38,11 @@ def _setuptools_major() -> int:
 class TestPackagingContract(unittest.TestCase):
     def test_pyproject_spdx_and_setup_hardening(self) -> None:
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('license = "MIT AND CC-BY-SA-3.0 AND Unicode-3.0"', pyproject)
+        self.assertIn('license = "MIT AND BSD-3-Clause AND CC-BY-SA-3.0 AND Unicode-3.0"', pyproject)
         self.assertIn('license-files = ["LICENSE", "THIRD_PARTY_LICENSES", "model/LICENSE"]', pyproject)
+        third_party = (ROOT / "THIRD_PARTY_LICENSES").read_text(encoding="utf-8")
+        self.assertIn("Copyright (c) 2009 The Go Authors.", third_party)
+        self.assertIn("Redistribution and use in source and binary forms", third_party)
 
         setup_py = (ROOT / "setup.py").read_text(encoding="utf-8")
         self.assertIn('"-trimpath"', setup_py)
@@ -156,7 +159,11 @@ class TestPackagingContract(unittest.TestCase):
                 names = zf.namelist()
                 meta_name = next(n for n in names if n.endswith(".dist-info/METADATA"))
                 meta = zf.read(meta_name).decode("utf-8")
-                self.assertIn("License-Expression: MIT AND CC-BY-SA-3.0 AND Unicode-3.0", meta)
+                self.assertIn("License-Expression: MIT AND BSD-3-Clause AND CC-BY-SA-3.0 AND Unicode-3.0", meta)
+                tp_name = next(n for n in names if n.endswith(".dist-info/licenses/THIRD_PARTY_LICENSES"))
+                tp_text = zf.read(tp_name).decode("utf-8")
+                self.assertIn("Copyright (c) 2009 The Go Authors.", tp_text)
+                self.assertIn("Redistribution and use in source and binary forms", tp_text)
 
                 model_entries = sorted(n for n in names if n.startswith("ruspell/model/"))
                 self.assertEqual(

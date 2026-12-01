@@ -100,6 +100,7 @@ var (
 	handlesMu sync.RWMutex
 	handles   = map[int64]*ruspell.Engine{}
 	nextID    int64
+	probeSeq  uint64
 )
 
 func setErr(err error) {
@@ -616,6 +617,10 @@ func decodeFramedStrings(raw []byte) ([]string, int) {
 		setErr(fmt.Errorf("framed batch item count %d exceeds limit %d", cntU, maxBatchItems))
 		return nil, statusInvalidArg
 	}
+	if cntU > uint64(len(raw)-4)/4 {
+		setErr(fmt.Errorf("framed batch truncated: declared %d items cannot fit in %d bytes", cntU, len(raw)))
+		return nil, statusInvalidArg
+	}
 	cnt := int(cntU)
 	items := make([]string, cnt)
 	pos := 4
@@ -809,6 +814,65 @@ func processTSVRow(eng *ruspell.Engine, opts ruspell.Options, line string, col i
 	return strings.Join(fields, "\t"), changed
 }
 
+// validateRegularOutTarget inspects an existing outP and rejects directories,
+// special files (FIFO, socket, device, dangling/special symlink targets), and
+// in-place overwrites of inInfo. Returns (exists, existingPerm, statusCode, err).
+func validateRegularOutTarget(outP string, inInfo os.FileInfo) (bool, os.FileMode, int, error) {
+	linfo, lerr := os.Lstat(outP)
+	if lerr != nil {
+		if errors.Is(lerr, os.ErrNotExist) {
+			return false, 0, statusOK, nil
+		}
+		return false, 0, statusIOErr, lerr
+	}
+	info := linfo
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		sinfo, serr := os.Stat(outP)
+		if serr != nil {
+			if errors.Is(serr, os.ErrNotExist) {
+				return false, 0, statusInvalidArg, fmt.Errorf("output path %q is a dangling symlink", outP)
+			}
+			return false, 0, statusIOErr, serr
+		}
+		info = sinfo
+	}
+	if info.IsDir() {
+		return false, 0, statusInvalidArg, fmt.Errorf("output path %q is a directory", outP)
+	}
+	if !info.Mode().IsRegular() {
+		return false, 0, statusInvalidArg, fmt.Errorf("output path %q is not a regular file", outP)
+	}
+	if os.SameFile(inInfo, info) {
+		return false, 0, statusInvalidArg, fmt.Errorf("refusing to overwrite input file in place: %q", outP)
+	}
+	return true, info.Mode().Perm(), statusOK, nil
+}
+
+// resolveUmaskFilePerm computes the default permission bits for a newly created file
+// (0666 &^ umask) thread-safely without mutating process-global umask.
+func resolveUmaskFilePerm(dir string) (os.FileMode, error) {
+	pid := os.Getpid()
+	for attempt := 0; attempt < 32; attempt++ {
+		seq := atomic.AddUint64(&probeSeq, 1)
+		p := filepath.Join(dir, fmt.Sprintf(".ruspell-perm-%d-%d.tmp", pid, seq))
+		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o666)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return 0, err
+		}
+		st, serr := f.Stat()
+		_ = f.Close()
+		_ = os.Remove(p)
+		if serr != nil {
+			return 0, serr
+		}
+		return st.Mode().Perm(), nil
+	}
+	return 0, errors.New("could not determine default file permissions in output directory")
+}
+
 //export ruspell_fix_tsv_file
 func ruspell_fix_tsv_file(
 	handle C.int64_t,
@@ -871,20 +935,14 @@ func ruspell_fix_tsv_file(
 		setErr(fmt.Errorf("input path %q is a directory", inP))
 		return statusInvalidArg
 	}
-	outPerm := os.FileMode(0o644)
-	if outInfo, err := os.Stat(outP); err == nil {
-		if outInfo.IsDir() {
-			setErr(fmt.Errorf("output path %q is a directory", outP))
-			return statusInvalidArg
-		}
-		if os.SameFile(inInfo, outInfo) {
-			setErr(fmt.Errorf("refusing to overwrite input file in place: %q", outP))
-			return statusInvalidArg
-		}
-		outPerm = outInfo.Mode().Perm()
+	hadExistingOut, existingPerm, targetSt, targetErr := validateRegularOutTarget(outP, inInfo)
+	if targetErr != nil {
+		setErr(targetErr)
+		return C.int(targetSt)
 	}
 
 	outDir := filepath.Dir(outP)
+	// Keep temporary file strictly private (0600 from CreateTemp) throughout all writes.
 	outFile, err := os.CreateTemp(outDir, ".ruspell-tsv-*.tmp")
 	if err != nil {
 		setErr(err)
@@ -898,22 +956,28 @@ func ruspell_fix_tsv_file(
 			_ = os.Remove(tmpPath)
 		}
 	}()
-	_ = outFile.Chmod(outPerm)
 
 	commitTemp := func() int {
+		targetPerm := existingPerm
+		if !hadExistingOut {
+			p, perr := resolveUmaskFilePerm(outDir)
+			if perr != nil {
+				setErr(perr)
+				return statusIOErr
+			}
+			targetPerm = p
+		}
+		if cerr := outFile.Chmod(targetPerm); cerr != nil {
+			setErr(cerr)
+			return statusIOErr
+		}
 		if cerr := outFile.Close(); cerr != nil {
 			setErr(cerr)
 			return statusIOErr
 		}
-		if outInfo, serr := os.Stat(outP); serr == nil {
-			if outInfo.IsDir() {
-				setErr(fmt.Errorf("output path %q is a directory", outP))
-				return statusInvalidArg
-			}
-			if os.SameFile(inInfo, outInfo) {
-				setErr(fmt.Errorf("refusing to overwrite input file in place: %q", outP))
-				return statusInvalidArg
-			}
+		if _, _, vst, verr := validateRegularOutTarget(outP, inInfo); verr != nil {
+			setErr(verr)
+			return vst
 		}
 		if rerr := os.Rename(tmpPath, outP); rerr != nil {
 			setErr(rerr)

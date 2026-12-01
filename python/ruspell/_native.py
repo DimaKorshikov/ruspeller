@@ -130,24 +130,49 @@ def find_model_dir(explicit: str | Path | None = None) -> Path | None:
     return None
 
 
+_UTF8_ENCODE_CHUNK_CHARS = 1_048_576
+
+
+def _encode_utf8_bounded(text: str, max_bytes: int, idx: int) -> bytes:
+    """Encode text to UTF-8 without allocating a full oversized bytes copy."""
+    if len(text) > max_bytes:
+        raise ValueError(
+            f"framed batch item {idx} exceeds byte budget {max_bytes} (len={len(text)} chars)"
+        )
+    if len(text) * 4 <= max_bytes:
+        return text.encode("utf-8")
+    parts: list[bytes] = []
+    acc = 0
+    for off in range(0, len(text), _UTF8_ENCODE_CHUNK_CHARS):
+        chunk_b = text[off : off + _UTF8_ENCODE_CHUNK_CHARS].encode("utf-8")
+        acc += len(chunk_b)
+        if acc > max_bytes:
+            raise ValueError(
+                f"framed batch item {idx} UTF-8 length exceeds byte budget {max_bytes}"
+            )
+        parts.append(chunk_b)
+    return b"".join(parts)
+
+
 def encode_framed_batch(texts: Sequence[str]) -> bytes:
     """Encode strings into length-prefixed little-endian binary framing (lossless for \\n and \\x00)."""
-    if len(texts) > MAX_BATCH_ITEMS:
-        raise ValueError(f"framed batch item count {len(texts)} exceeds limit {MAX_BATCH_ITEMS}")
+    cnt = len(texts)
+    if cnt > MAX_BATCH_ITEMS:
+        raise ValueError(f"framed batch item count {cnt} exceeds limit {MAX_BATCH_ITEMS}")
+    if 4 + cnt * 4 > MAX_BATCH_INPUT_BYTES:
+        raise ValueError(
+            f"framed batch header size {4 + cnt * 4} exceeds limit {MAX_BATCH_INPUT_BYTES}"
+        )
     encoded: list[bytes] = []
     total = 4
     for idx, t in enumerate(texts):
-        b = t.encode("utf-8")
-        n = len(b)
-        if n > MAX_SINGLE_INPUT_BYTES:
-            raise ValueError(
-                f"framed batch item {idx} length {n} exceeds single-item limit {MAX_SINGLE_INPUT_BYTES}"
-            )
-        total += 4 + n
-        if total > MAX_BATCH_INPUT_BYTES:
-            raise ValueError(
-                f"framed batch total size {total} exceeds limit {MAX_BATCH_INPUT_BYTES}"
-            )
+        rem_headers = (cnt - idx - 1) * 4
+        remaining_for_item = MAX_BATCH_INPUT_BYTES - total - 4 - rem_headers
+        if remaining_for_item < 0:
+            raise ValueError(f"framed batch total size exceeds limit {MAX_BATCH_INPUT_BYTES}")
+        item_cap = min(MAX_SINGLE_INPUT_BYTES, remaining_for_item)
+        b = _encode_utf8_bounded(t, item_cap, idx)
+        total += 4 + len(b)
         encoded.append(b)
     buf = bytearray(total)
     struct.pack_into("<I", buf, 0, len(encoded))
