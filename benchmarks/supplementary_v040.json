@@ -65,7 +65,7 @@
     }
   },
   "verified_4domain_eval_summary": {
-    "eval_version": "0.4.2",
+    "eval_version": "0.4.3",
     "rows_total": 617,
     "clean_rows": 566,
     "clean_words_total": 3251,
@@ -92,9 +92,9 @@
       },
       "search_queries": {
         "clean_rows": 159,
-        "broken_words": 28,
+        "broken_words": 29,
         "clean_words": 810,
-        "broken_rate_pct": 3.46
+        "broken_rate_pct": 3.58
       },
       "commercial_queries": {
         "clean_rows": 138,
@@ -104,9 +104,9 @@
       },
       "all_4_domains": {
         "clean_rows": 566,
-        "broken_words": 55,
+        "broken_words": 56,
         "clean_words": 3251,
-        "broken_rate_pct": 1.69
+        "broken_rate_pct": 1.72
       }
     },
     "ruspell_0_4_0_safe_clean_by_domain": {
@@ -142,6 +142,15 @@
       }
     },
     "results": [
+      {
+        "model": "ruspell 0.4.3 (Safe, Go)",
+        "precision": 44.04,
+        "recall": 78.69,
+        "f1": 56.47,
+        "broken_rate_clean_pct": 1.72,
+        "news_clean_broken_pct": 0.0,
+        "layout_recall_pct": 96.4
+      },
       {
         "model": "ruspell 0.4.2 (Safe, Go)",
         "precision": 44.44,

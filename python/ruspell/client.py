@@ -33,7 +33,7 @@ from ._native import (
     get_native_lib,
 )
 
-PACKAGE_VERSION = "0.4.2"
+PACKAGE_VERSION = "0.4.3"
 MODEL_SCHEMA_VERSION = 1
 
 DEFAULT_FIX_BATCH_CHUNK_SIZE = 8192
@@ -218,6 +218,7 @@ class Correction:
     confidence: float
     candidates: tuple[str, ...] = field(default_factory=tuple)
     details: tuple[Candidate, ...] = field(default_factory=tuple)
+    in_vocab: bool = False
 
 
 @dataclass(frozen=True)
@@ -526,6 +527,18 @@ class RuSpell:
         lib, h = self._require_open()
         return lib.fix_layout(h, text)
 
+    def in_vocab(self, word: str) -> bool:
+        """Return True if a single word is known to the loaded model or active whitelist.
+
+        Empty strings, multi-word strings with internal whitespace, and strings containing
+        NUL bytes return False. Lookup in the protective valid_words layer uses a compact
+        48-bit fingerprint filter (probabilistic with negligible collision probability).
+        """
+        if not isinstance(word, str):
+            raise TypeError(f"word must be str, got {type(word).__name__}")
+        lib, h = self._require_open()
+        return lib.in_vocab(h, word)
+
     def check(
         self,
         text: str,
@@ -598,6 +611,7 @@ class RuSpell:
                     confidence=float(item.get("confidence", 0.0)),
                     candidates=tuple(str(s) for s in (item.get("s") or ())),
                     details=dets,
+                    in_vocab=bool(item.get("in_vocab", False)),
                 )
             )
         return CheckResult(

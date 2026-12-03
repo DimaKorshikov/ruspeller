@@ -284,7 +284,48 @@ int main(int argc, char **argv) {
         ruspell_free_str(err);
     }
 
+    /* 13. ruspell_in_vocab + in_vocab field in ruspell_check_json */
+    {
+        const char *w_valid = "фитинговых";
+        const char *w_single = "в";
+        const char *w_oov = "овочные";
+        if (ruspell_in_vocab(h, w_valid, strlen(w_valid)) != 1) die("in_vocab(фитинговых) != 1");
+        if (ruspell_in_vocab(h, w_single, strlen(w_single)) != 1) die("in_vocab(в) != 1");
+        if (ruspell_in_vocab(h, w_oov, strlen(w_oov)) != 0) die("in_vocab(овочные) != 0");
+        if (ruspell_in_vocab(h, "", 0) != 0) die("in_vocab(empty) != 0");
+        if (ruspell_in_vocab(h, NULL, 0) != 0) die("in_vocab(NULL, 0) != 0");
+        if (ruspell_in_vocab(h, NULL, 4) != RUSPELL_ERR_INVALID_ARG) die("in_vocab(NULL, 4) expected INVALID_ARG");
+        if (ruspell_in_vocab(9999999, w_valid, strlen(w_valid)) != RUSPELL_ERR_INVALID_HANDLE) {
+            die("in_vocab(invalid handle) expected INVALID_HANDLE");
+        }
+        const char bad_utf8[2] = { (char)0xff, (char)0xfe };
+        if (ruspell_in_vocab(h, bad_utf8, 2) != RUSPELL_ERR_UTF8) die("in_vocab(bad utf8) expected ERR_UTF8");
+
+        const char *wl_word = "квазибренд";
+        int64_t h_wl = ruspell_with_whitelist(h, wl_word, strlen(wl_word));
+        if (h_wl <= 0) die("ruspell_with_whitelist failed in check 13");
+        if (ruspell_in_vocab(h_wl, wl_word, strlen(wl_word)) != 1) die("in_vocab(whitelisted) != 1");
+        if (ruspell_in_vocab(h, wl_word, strlen(wl_word)) != 0) die("base handle mutated by whitelist");
+        ruspell_free_engine(h_wl);
+
+        char *j_oov = NULL, *j_ctx = NULL;
+        size_t l_oov = 0, l_ctx = 0;
+        const char *s_oov = "овочные консервы";
+        const char *s_ctx = "лампа 60 ват";
+        if (ruspell_check_json(h, s_oov, strlen(s_oov), 0, &j_oov, &l_oov) != RUSPELL_OK) {
+            die("ruspell_check_json(овочные консервы) failed");
+        }
+        if (!strstr(j_oov, "\"in_vocab\":false")) die("check_json missing \"in_vocab\":false for OOV typo");
+        ruspell_free_str(j_oov);
+
+        if (ruspell_check_json(h, s_ctx, strlen(s_ctx), 0, &j_ctx, &l_ctx) != RUSPELL_OK) {
+            die("ruspell_check_json(лампа 60 ват) failed");
+        }
+        if (!strstr(j_ctx, "\"in_vocab\":true")) die("check_json missing \"in_vocab\":true for contextual edit");
+        ruspell_free_str(j_ctx);
+    }
+
     ruspell_free_engine(h);
-    printf("[capi_test] ALL 12 C-ABI CHECKS PASSED!\n");
+    printf("[capi_test] ALL 13 C-ABI CHECKS PASSED!\n");
     return 0;
 }

@@ -484,6 +484,80 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
             exported_syms = {line.split()[-1] for line in proc.stdout.splitlines() if line.strip()}
             self.assertNotIn("main", exported_syms, f"unexpected 'main' symbol exported by {lib_path}")
 
+    def test_v043_in_vocab_and_zero_harm(self) -> None:
+        # 1. RuSpell.in_vocab on loaded model, normalization, OOV, empty, and whitelist overlay
+        for w in (
+            "фитинговых",
+            "задвоить",
+            "задвой",
+            "задвойте",
+            "задвоен",
+            "задвоена",
+            "задвоено",
+            "задвоены",
+            "акционный",
+            "ритейлеры",
+            "рейками",
+            "визе",
+            "слоёв",
+            "грейса",
+            "в",
+        ):
+            self.assertTrue(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == True")
+        for w in ("", "   ", "овочные", "квазибренд", "привет мир"):
+            self.assertFalse(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == False")
+        with self.assertRaises(TypeError):
+            self.sp.in_vocab(123)  # type: ignore[arg-type]
+
+        with self.sp.with_whitelist(["квазибренд", "в ме сте", "привет мир", "a\0b"]) as wl:
+            self.assertTrue(wl.in_vocab("КвазиБренд"))
+            self.assertFalse(self.sp.in_vocab("квазибренд"))
+            for bad in ("в ме сте", "привет мир", "a\0b"):
+                self.assertFalse(wl.in_vocab(bad), f"multi-word/NUL {bad!r} must never be in_vocab")
+            res_merge = wl.check("в ме сте")
+            self.assertEqual(res_merge.corrected, "вместе")
+            self.assertEqual(len(res_merge.corrections), 1)
+            self.assertEqual(res_merge.corrections[0].kind, "merge")
+            self.assertFalse(res_merge.corrections[0].in_vocab)
+
+        with RuSpell("none") as layout_only:
+            self.assertFalse(layout_only.in_vocab("привет"))
+            self.assertFalse(layout_only.in_vocab("в"))
+            with layout_only.with_whitelist(["квазибренд"]) as lwl:
+                self.assertTrue(lwl.in_vocab("КвазиБренд"))
+
+        # 2. Correction metadata (kind, confidence, in_vocab) on OOV typo vs contextual real-word edit
+        res_oov = self.sp.check("овочные консервы")
+        self.assertEqual(res_oov.corrected, "овощные консервы")
+        self.assertEqual(len(res_oov.corrections), 1)
+        self.assertEqual(res_oov.corrections[0].kind, "typo")
+        self.assertFalse(res_oov.corrections[0].in_vocab)
+        self.assertGreaterEqual(res_oov.corrections[0].confidence, 0.80)
+
+        res_ctx = self.sp.check("лампа 60 ват")
+        self.assertEqual(res_ctx.corrected, "лампа 60 ватт")
+        self.assertEqual(len(res_ctx.corrections), 1)
+        self.assertEqual(res_ctx.corrections[0].kind, "typo")
+        self.assertTrue(res_ctx.corrections[0].in_vocab)
+
+        # 3. P0/P1 Zero-Harm cases preserved in BOTH Safe and Balanced
+        for prof in ("safe", "balanced"):
+            for phrase in (
+                "фитинговых соединений",
+                "фитинговые муфты",
+                "не задвоить платеж",
+                "не задвой платёж",
+                "не задвой платеж",
+                "платёж задвоен",
+                "акционный товар",
+                "крупные ритейлеры",
+                "обшить стену рейками",
+                "поездка по визе",
+                "несколько слоёв краски",
+                "период грейса",
+            ):
+                self.assertEqual(self.sp.fix(phrase, profile=prof), phrase, f"profile={prof} broke {phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main()

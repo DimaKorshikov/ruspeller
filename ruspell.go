@@ -1177,6 +1177,47 @@ func (e *Engine) Stats() Stats {
 	return st
 }
 
+// InVocab reports whether a single word is recognized in the active Engine snapshot
+// (unigrams hash table, valid_words compact 48-bit fingerprint filter, standard
+// single-letter Russian function words when a model is loaded, or the engine's active
+// whitelist) after standard normalization (trim outer whitespace, lowercase, ё→е, U+2011→-).
+// Empty inputs, strings containing internal whitespace, and strings containing NUL bytes
+// return false even if passed to WithWhitelist.
+// Note: membership in valid_words uses bucket binary search over 48-bit fingerprints
+// (probabilistic filter with negligible collision probability).
+func (e *Engine) InVocab(word string) bool {
+	if e == nil {
+		return false
+	}
+	var model *unigramModel
+	if snap := e.loadSnapshot(); snap != nil {
+		model = snap.model
+	}
+	return e.inVocabWithModel(model, word)
+}
+
+func (e *Engine) inVocabWithModel(model *unigramModel, word string) bool {
+	if e == nil {
+		return false
+	}
+	norm := normalizeKey(strings.TrimSpace(word))
+	if norm == "" {
+		return false
+	}
+	for _, r := range norm {
+		if r == 0 || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	if _, ok := e.whitelist[norm]; ok {
+		return true
+	}
+	if model == nil {
+		return false
+	}
+	return model.isValidOrSingleRU(norm)
+}
+
 // Fix repairs keyboard layout errors and spelling typos using the engine's default Options.
 func (e *Engine) Fix(text string) string {
 	return e.CheckWithOptions(text, e.opts).Corrected
@@ -1738,6 +1779,7 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		} else {
 			c.UTF16Len = countUTF16CodeUnits(c.Word)
 		}
+		c.InVocab = e.inVocabWithModel(model, c.Word)
 	}
 
 	// Reconstruct Corrected string losslessly using byte spans

@@ -78,6 +78,19 @@ int64_t ruspell_with_overrides_file(int64_t handle, const char *path, size_t pat
 /* Engine introspection (stats + manifest + version metadata as UTF-8 JSON) */
 int ruspell_stats_json(int64_t handle, char **out_json, size_t *out_len);
 
+/*
+ * Check whether a single UTF-8 word is known to the loaded model (unigrams, valid_words
+ * compact 48-bit fingerprint protective filter, standard single-letter Russian function words)
+ * or the active whitelist. Empty strings, multi-word inputs with internal whitespace, and
+ * strings containing embedded NUL bytes return 0.
+ * Returns 1 if in vocabulary, 0 if out-of-vocabulary, or a negative RUSPELL_ERR_* code on error.
+ */
+int ruspell_in_vocab(
+    int64_t handle,
+    const char *word,
+    size_t word_len
+);
+
 /* Single-text operations (preserve embedded NUL bytes; reject invalid UTF-8 with RUSPELL_ERR_UTF8) */
 int ruspell_fix(
     int64_t handle,

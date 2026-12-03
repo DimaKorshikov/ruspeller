@@ -169,6 +169,7 @@ type Correction struct {
 	Word       string         `json:"word"`
 	Corrected  string         `json:"corrected"`
 	Confidence float64        `json:"confidence"`
+	InVocab    bool           `json:"in_vocab"`
 	Candidates []string       `json:"s"`
 	Details    []Candidate    `json:"details,omitempty"`
 }

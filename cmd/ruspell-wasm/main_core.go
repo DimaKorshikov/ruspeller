@@ -295,6 +295,15 @@ func main() {
 				return jsonResp(false, nil, err.Error())
 			}
 			return jsonResp(true, eng.CheckWithOptions(txt, opts), "")
+		case "in_vocab":
+			if len(args) < 2 || args[1].Type() != js.TypeString {
+				return jsonResp(false, nil, "expected string word for in_vocab")
+			}
+			word := args[1].String()
+			if len(word) > maxWasmTextBytes {
+				return jsonResp(false, nil, fmt.Sprintf("word length %d exceeds limit %d bytes", len(word), maxWasmTextBytes))
+			}
+			return jsonResp(true, eng.InVocab(word), "")
 		case "with_whitelist":
 			if len(args) < 2 {
 				return jsonResp(false, nil, "expected string or string[] for with_whitelist")

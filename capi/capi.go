@@ -714,6 +714,29 @@ func ruspell_check_json(handle C.int64_t, text *C.char, textLen C.size_t, optFla
 	return C.int(allocCBytes(b, outJSON, outLen))
 }
 
+//export ruspell_in_vocab
+func ruspell_in_vocab(handle C.int64_t, word *C.char, wordLen C.size_t) C.int {
+	eng := lookupEngine(int64(handle))
+	if eng == nil {
+		setErr(errors.New("invalid ruspell handle"))
+		return statusInvalidHandle
+	}
+	raw, st := readInputBytes(word, wordLen, maxSingleInputBytes)
+	if st != statusOK {
+		return C.int(st)
+	}
+	if !utf8.Valid(raw) {
+		setErr(errors.New("input word is not valid UTF-8"))
+		return statusUTF8Err
+	}
+	inVocab := eng.InVocab(string(raw))
+	setErr(nil)
+	if inVocab {
+		return 1
+	}
+	return 0
+}
+
 func decodeFramedStrings(raw []byte) ([]string, int) {
 	if len(raw) < 4 {
 		setErr(errors.New("framed batch buffer too short (missing uint32 item count)"))

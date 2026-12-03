@@ -286,6 +286,12 @@ class NativeLib:
         ]
         lib.ruspell_stats_json.restype = ctypes.c_int
 
+        in_vocab_fn = getattr(lib, "ruspell_in_vocab", None)
+        if in_vocab_fn is not None:
+            in_vocab_fn.argtypes = [ctypes.c_int64, ctypes.c_char_p, ctypes.c_size_t]
+            in_vocab_fn.restype = ctypes.c_int
+        self._has_in_vocab = in_vocab_fn is not None
+
         lib.ruspell_fix.argtypes = [
             ctypes.c_int64,
             ctypes.c_char_p,
@@ -452,6 +458,19 @@ class NativeLib:
         if rc != RUSPELL_OK:
             self._raise_status(rc, "stats")
         return json.loads(self._take_bytes(out_p, out_n).decode("utf-8"))
+
+    def in_vocab(self, handle: int, word: str) -> bool:
+        check_fork_safety()
+        if not self._has_in_vocab:
+            raise RuSpellVersionError(
+                f"libruspell {self.version} does not export ruspell_in_vocab (requires >= 0.4.3). "
+                "Rebuild with: make build-lib"
+            )
+        b = word.encode("utf-8")
+        rc = int(self._lib.ruspell_in_vocab(handle, b, len(b)))
+        if rc < 0:
+            self._raise_status(rc, "in_vocab")
+        return rc == 1
 
     def fix(self, handle: int, text: str, opt_flags: int = 0) -> str:
         check_fork_safety()

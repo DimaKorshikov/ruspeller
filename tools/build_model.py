@@ -92,6 +92,7 @@ MUST_NOT_BE_VALID = (
     "ваще",
     "ничо",
     "канешна",
+    "паетки",
 )
 
 # 2) Valid classical, technical, and 2018-2026 modern Russian forms that MUST be known.
@@ -147,7 +148,7 @@ BUILTIN_CLEAN_TECH_WORDS: dict[str, int] = {
     "электросамокаты": 300, "смартфон": 2500, "смартфона": 1500,
     "смартфонов": 1500, "смартфоны": 1800, "видеокарта": 1200,
     "видеокарты": 1000, "видеокарт": 800, "кофемашина": 700,
-    "кофемашины": 500, "синхрофазотрон": 120, "нейросеть": 1500,
+    "кофемашины": 500, "повербанк": 180, "пауэрбанк": 180, "синхрофазотрон": 120, "нейросеть": 1500,
     "нейросети": 1800, "нейросетей": 1200, "нейросетям": 400,
     "маркетплейс": 1500, "маркетплейса": 900, "маркетплейсе": 1000,
     "маркетплейсов": 1100, "маркетплейсы": 1200, "кэшбэк": 900,
@@ -200,9 +201,9 @@ BUILTIN_CLEAN_TECH_WORDS: dict[str, int] = {
     "бады": 180, "бадов": 150, "бадами": 100, "бадах": 80,
 }
 
-# Standard Russian abbreviations, units, currency, short everyday nouns & common acronyms
-# protected strictly in Layer 2 (valid_words) so they never interfere with SymSpell typo targets
-# while preventing false edits like "руб" -> "рыб", "мфу" -> "мфц", or "нори" -> "ноги".
+# Standard Russian abbreviations, units, currency, short everyday nouns, acronyms, and
+# protective paradigms stored strictly in Layer 2 (valid_words) so they are 100% protected
+# (and reported by InVocab) in both Safe and Balanced without evicting top-65k SymSpell targets.
 BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "руб", "коп", "тыс", "млн", "млрд", "трлн", "шт", "уп", "компл", "экз", "ед",
     "кб", "мб", "гб", "тб", "пб", "кбит", "мбит", "гбит", "кбс", "мбс", "гбс",
@@ -229,6 +230,39 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     # Short everyday/culinary/sport Russian terms protected in Layer 2 without SymSpell hijack risk
     "бад", "бада", "бадом", "виб", "виба", "вибы", "вибов", "вибом", "вибами",
     "нори", "казы", "кроп", "кропа", "кропы",
+    # Everyday, technical, financial & orthographic-variant paradigms absent from OpenCorpora 2015
+    "фитинг", "фитинга", "фитингу", "фитингом", "фитинге",
+    "фитинги", "фитингов", "фитингам", "фитингами", "фитингах",
+    "фитинговый", "фитинговая", "фитинговое", "фитинговые",
+    "фитингового", "фитинговой", "фитинговою", "фитинговых", "фитинговому",
+    "фитинговым", "фитинговыми", "фитинговом", "фитинговую",
+    "задвоить", "задвоил", "задвоила", "задвоило", "задвоили",
+    "задвоит", "задвоят", "задвоим", "задвоите", "задвою", "задвоишь",
+    "задвой", "задвойте", "задвоив", "задвоивши",
+    "задвоиться", "задвоился", "задвоилась", "задвоилось", "задвоились",
+    "задвоюсь", "задвоишься", "задвоится", "задвоимся", "задвоитесь", "задвоятся",
+    "задвойся", "задвойтесь", "задвоившись",
+    "задвоение", "задвоения", "задвоению", "задвоением", "задвоении",
+    "задвоений", "задвоениям", "задвоениями", "задвоениях",
+    "задвоенный", "задвоенная", "задвоенное", "задвоенные",
+    "задвоенного", "задвоенной", "задвоенною", "задвоенных", "задвоенному",
+    "задвоенным", "задвоенными", "задвоенном", "задвоенную",
+    "задвоен", "задвоена", "задвоено", "задвоены",
+    "акционный", "акционная", "акционное", "акционные",
+    "акционного", "акционной", "акционною", "акционных", "акционному",
+    "акционным", "акционными", "акционном", "акционную",
+    "акционен", "акционна", "акционно", "акционны",
+    "ритейл", "ритейла", "ритейлу", "ритейлом", "ритейле",
+    "ритейлер", "ритейлера", "ритейлеру", "ритейлером", "ритейлере",
+    "ритейлеры", "ритейлеров", "ритейлерам", "ритейлерами", "ритейлерах",
+    "ритейловый", "ритейловая", "ритейловое", "ритейловые",
+    "ритейлового", "ритейловой", "ритейловою", "ритейловых", "ритейловому",
+    "ритейловым", "ритейловыми", "ритейловом", "ритейловую",
+    "грейса", "грейсу", "грейсом", "грейсе",
+    "грейсы", "грейсов", "грейсам", "грейсами", "грейсах",
+    "грейсовый", "грейсовая", "грейсовое", "грейсовые",
+    "грейсового", "грейсовой", "грейсовою", "грейсовых", "грейсовому",
+    "грейсовым", "грейсовыми", "грейсовом", "грейсовую",
     "вк", "тг", "ютуб", "рутуб", "телега", "телеграм", "ватсап", "вайбер", "гугл", "яндекс",
     "авито", "сбер", "сбербанк", "втб", "тинькофф", "тбанк", "альфабанк", "вайлдберриз",
     "айфон", "айпад", "макбук", "андроид", "виндовс", "линукс", "гитхаб", "докер", "питон",
@@ -515,7 +549,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
-    parser.add_argument("--modern-words-version", default="2026.12.2", help="Provenance version tag for rulemma modern Russian lexicon")
+    parser.add_argument("--modern-words-version", default="2026.12.3", help="Provenance version tag for rulemma modern Russian lexicon")
     parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")
@@ -587,7 +621,10 @@ def main() -> int:
 
         blended = p_cnt
         if in_modern:
-            blended = max(blended, BUILTIN_CLEAN_TECH_WORDS.get(w, 80))
+            # Curated BUILTIN_CLEAN_TECH_WORDS keep explicit floors for SymSpell typo recovery;
+            # external modern lexicon inflections enter Layer 1 only via actual corpus frequency
+            # (otherwise protected in Layer 2 valid_words without evicting top-65k unigrams).
+            blended = max(blended, BUILTIN_CLEAN_TECH_WORDS.get(w, 2))
 
         if blended >= args.min_valid_count or in_modern:
             verified[w] = quantize_freq(min(QUANT_MAX_VALUE, blended))

@@ -130,6 +130,14 @@ async function boot(wasmFile) {
     if (sliced !== c.word) {
       throw new Error(`JS UTF-16 slice mismatch: slice(${c.utf16_pos},${c.utf16_pos + c.utf16_len})=${JSON.stringify(sliced)} != ${JSON.stringify(c.word)}`);
     }
+    if (typeof c.in_vocab !== "boolean") {
+      throw new Error(`missing boolean in_vocab on WASM correction: ${JSON.stringify(c)}`);
+    }
+  }
+  const ivOk = JSON.parse(globalThis.ruspellCall("in_vocab", "фитинговых"));
+  const ivOov = JSON.parse(globalThis.ruspellCall("in_vocab", "овочные"));
+  if (!ivOk.ok || ivOk.data !== true || !ivOov.ok || ivOov.data !== false) {
+    throw new Error(`WASM in_vocab mismatch: ok=${JSON.stringify(ivOk)} oov=${JSON.stringify(ivOov)}`);
   }
 
   // P1 #1 regression: JSON-like text strings MUST be processed verbatim, never treated as options JSON!
