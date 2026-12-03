@@ -797,14 +797,15 @@ def render_results_md(report: dict) -> str:
     if isinstance(supp, dict):
         dom = supp.get("verified_4domain_eval_summary")
         if isinstance(dom, dict):
-            dom_by = dom.get("ruspell_0_4_0_safe_clean_by_domain", {})
+            dom_ver = dom.get("eval_version") or supp.get("version", "0.4.0")
+            dom_by = dom.get("ruspell_latest_safe_clean_by_domain") or dom.get("ruspell_0_4_0_safe_clean_by_domain", {})
             all_d = dom_by.get("all_4_domains", {})
             news_d = dom_by.get("written_news_ru", {})
             tags_d = dom_by.get("catalog_tags", {})
             sem_d = dom_by.get("search_queries", {})
             com_d = dom_by.get("commercial_queries", {})
             lines += [
-                f"## 5. Обезличенный 4-доменный проверочный корпус ({dom['rows_total']} построчно вычитанных строк, `v{supp.get('version', '0.4.0')}`)",
+                f"## 5. Обезличенный 4-доменный проверочный корпус ({dom['rows_total']} построчно вычитанных строк, `v{dom_ver}`)",
                 "",
                 f"Отдельный обезличенный проверочный корпус из {dom['rows_total']} строк ({dom['clean_rows']} чистых = {fmt_int(dom['clean_words_total'])} слов оценщика, {dom['noisy_rows']} строк с реальными ошибками — новости, коммерческие запросы, теги каталогов, поисковые фразы; все строки вычитаны построчно вручную и независимой моделью, внешний белый список брендов `WithWhitelist` не подключался):",
                 "",
@@ -812,7 +813,7 @@ def render_results_md(report: dict) -> str:
                 "|---|---:|---:|---:|---:|---:|---:|",
             ]
             for row in dom.get("results", []):
-                is_cur = row["model"].startswith("ruspell 0.4.0")
+                is_cur = row["model"].startswith(f"ruspell {dom_ver}")
                 name_s = f"**{row['model']}**" if is_cur else row["model"]
                 f1_s = f"**{row['f1']:.2f}%**" if is_cur else f"{row['f1']:.2f}%"
                 brk_s = f"**{row['broken_rate_clean_pct']:.2f}%**" if is_cur else f"{row['broken_rate_clean_pct']:.2f}%"
@@ -823,12 +824,12 @@ def render_results_md(report: dict) -> str:
                 )
             lines += [
                 "",
-                f"<sub>Разбивка порчи чистых слов для `ruspell 0.4.0 (Safe)` без внешнего словаря: всего по 4 доменам — **{all_d.get('broken_words', 0)}/{fmt_int(all_d.get('clean_words', 0))} ({all_d.get('broken_rate_pct', 0):.2f}%)**; "
+                f"<sub>Разбивка порчи чистых слов для `ruspell {dom_ver} (Safe)` без внешнего словаря: всего по 4 доменам — **{all_d.get('broken_words', 0)}/{fmt_int(all_d.get('clean_words', 0))} ({all_d.get('broken_rate_pct', 0):.2f}%)**; "
                 f"письменные новости — **{news_d.get('broken_words', 0)}/{fmt_int(news_d.get('clean_words', 0))} слов в {news_d.get('clean_rows', 0)} строках ({news_d.get('broken_rate_pct', 0):.2f}%)**; "
                 f"теги каталогов — **{tags_d.get('broken_words', 0)}/{fmt_int(tags_d.get('clean_words', 0))} ({tags_d.get('broken_rate_pct', 0):.2f}%)**; "
                 f"поисковые фразы — **{sem_d.get('broken_words', 0)}/{fmt_int(sem_d.get('clean_words', 0))} ({sem_d.get('broken_rate_pct', 0):.2f}%)**; "
                 f"коммерческие запросы — **{com_d.get('broken_words', 0)}/{fmt_int(com_d.get('clean_words', 0))} ({com_d.get('broken_rate_pct', 0):.2f}%)**. "
-                "Большинство оставшихся правок на коммерческих и поисковых строках приходится на транслитерации коммерческих брендов и редкие товарные названия без внешнего `WithWhitelist`.</sub>",
+                "Большинство оставшихся правок на коммерческих и поисковых строках приходится на транслитерации коммерческих брендов и редкие товарные названия без внешнего `WithWhitelist` / `WithWhitelistBytes`.</sub>",
                 "",
             ]
 

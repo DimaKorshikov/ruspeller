@@ -73,7 +73,7 @@ func (l *limitCheckedReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func limitedDecompressReader(data []byte, limits modelLoadLimits) (io.Reader, func(), error) {
+func limitedDecompressChecked(data []byte, limits modelLoadLimits) (*limitCheckedReader, func(), error) {
 	if len(data) > limits.maxCompressedBytes {
 		return nil, func() {}, fmt.Errorf("%w: compressed payload %d > %d bytes", ErrModelLimitExceeded, len(data), limits.maxCompressedBytes)
 	}
@@ -82,6 +82,10 @@ func limitedDecompressReader(data []byte, limits modelLoadLimits) (io.Reader, fu
 		return nil, func() {}, err
 	}
 	return &limitCheckedReader{r: r, remaining: limits.maxDecompressedBytes}, closer, nil
+}
+
+func limitedDecompressReader(data []byte, limits modelLoadLimits) (io.Reader, func(), error) {
+	return limitedDecompressChecked(data, limits)
 }
 
 // Hardware-accelerated hash seed (runtime AES-NI on x86_64/arm64, zero allocations).

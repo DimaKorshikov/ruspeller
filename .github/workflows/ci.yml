@@ -53,6 +53,7 @@ jobs:
 
   windows-prototype:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -101,6 +102,7 @@ jobs:
 
       - name: Inspect wheel contents & test consumer in Cyrillic path with clean PATH (no MinGW/Go)
         shell: pwsh
+        timeout-minutes: 5
         run: |
           $whl = (Get-ChildItem dist_wheel\ruspell-*.whl | Select-Object -First 1).FullName
           $testRoot = "C:\Temp\тест_ruspell_юникод"
@@ -166,7 +168,11 @@ jobs:
                       assert ov.fix("купить ифон") == "купить айфон"
 
                   # Exercise native Win32 FLS ruspell_last_error() directly through C-ABI across
-                  # 270 (>256) simultaneously waiting threads + post-exit fresh threads (TID reuse).
+                  # 270 (>256) simultaneously waiting threads + a subsequent batch of worker tasks.
+                  # Even threads clear their FLS error before exit; odd threads intentionally exit
+                  # WITH an uncleared FLS error so newly spawned worker tasks verify empty initial
+                  # ruspell_last_error() without stale-error leakage across thread lifecycles.
+                  import concurrent.futures
                   raw_lib = sp._lib._lib
                   take_cstr = sp._lib._take_cstr
                   raw_handle = sp._handle
@@ -189,12 +195,14 @@ jobs:
                           got_err = take_cstr(raw_lib.ruspell_last_error())
                           if marker not in got_err:
                               raise AssertionError(f"thread {idx} lost/clobbered FLS error: {got_err!r}")
-                          # A subsequent successful call on the same thread must clear its FLS error
-                          if sp.fix("првиет") != "привет":
-                              raise AssertionError(f"thread {idx} fix failed")
-                          cleared = take_cstr(raw_lib.ruspell_last_error())
-                          if cleared != "":
-                              raise AssertionError(f"thread {idx} last_error not cleared: {cleared!r}")
+                          if idx % 2 == 0:
+                              # Even threads verify that a subsequent successful call clears FLS error
+                              if sp.fix("првиет") != "привет":
+                                  raise AssertionError(f"thread {idx} fix failed")
+                              cleared = take_cstr(raw_lib.ruspell_last_error())
+                              if cleared != "":
+                                  raise AssertionError(f"thread {idx} last_error not cleared: {cleared!r}")
+                          # Odd threads intentionally exit with uncleared FLS error
                       except Exception as exc:
                           with fail_lock:
                               failures.append(f"t{idx}: {exc}")
@@ -207,21 +215,20 @@ jobs:
                       assert not t.is_alive(), "FLS worker thread hung"
                   assert not failures, f"Win32 FLS C-ABI failures: {failures[:5]}"
 
-                  # Verify freshly spawned threads after 270 thread exits observe empty initial last_error
-                  fresh_failures = []
-
+                  # Verify newly created worker threads after 270 exits (including 135 uncleared)
+                  # observe empty initial last_error, propagating any exception via Future.result().
                   def fresh_worker(idx):
                       got = take_cstr(raw_lib.ruspell_last_error())
                       if got != "":
-                          with fail_lock:
-                              fresh_failures.append(f"fresh{idx}: {got!r}")
+                          raise AssertionError(f"fresh{idx}: stale FLS error {got!r}")
 
-                  fresh_threads = [threading.Thread(target=fresh_worker, args=(i,)) for i in range(32)]
-                  for t in fresh_threads:
-                      t.start()
-                  for t in fresh_threads:
-                      t.join(timeout=30)
-                  assert not fresh_failures, f"fresh threads saw stale error: {fresh_failures[:5]}"
+                  pool = concurrent.futures.ThreadPoolExecutor(max_workers=32)
+                  try:
+                      futs = [pool.submit(fresh_worker, i) for i in range(32)]
+                      for fut in futs:
+                          fut.result(timeout=30)
+                  finally:
+                      pool.shutdown(wait=False, cancel_futures=True)
 
                   # Test fix_tsv inside a Cyrillic directory path
                   tdir = pathlib.Path(os.environ["TEST_ROOT"])

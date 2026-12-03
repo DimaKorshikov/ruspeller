@@ -186,10 +186,23 @@ BUILTIN_CLEAN_TECH_WORDS: dict[str, int] = {
     "маслостанция": 150, "маслостанции": 120, "маслопресс": 150, "маслопресса": 100,
     "быстросъемный": 150, "быстросъемная": 150, "быстросъемное": 120, "быстросъемные": 150,
     "самоклеящаяся": 180, "самоклеящийся": 180, "самоклеящееся": 120, "самоклеящиеся": 180,
+    # Everyday, technical, fishing, chemical & culinary Russian wordforms absent from older OpenCorpora snapshots
+    "гелевый": 180, "гелевая": 150, "гелевое": 120, "гелевые": 180,
+    "гелевого": 120, "гелевой": 120, "гелевых": 150, "гелевым": 100, "гелевыми": 120, "гелевом": 100,
+    "воблер": 180, "воблера": 120, "воблеры": 180, "воблеров": 150,
+    "воблером": 100, "воблере": 80, "воблерам": 80, "воблерами": 100, "воблерах": 80,
+    "хелат": 180, "хелата": 120, "хелаты": 150, "хелатов": 120, "хелатом": 100,
+    "хелатный": 150, "хелатная": 150, "хелатное": 100, "хелатные": 120,
+    "хелатной": 120, "хелатного": 100, "хелатных": 100,
+    "материнка": 180, "материнки": 150, "материнку": 120, "материнке": 120,
+    "материнкой": 100, "материнок": 100,
+    "стик": 180, "стика": 120, "стики": 180, "стиков": 150, "стиком": 100, "стиками": 100, "стиках": 80,
+    "бады": 180, "бадов": 150, "бадами": 100, "бадах": 80,
 }
 
-# Standard Russian abbreviations, units, currency & common acronyms protected in Layer 2 (valid_words)
-# so filtering OpenCorpora 'Abbr' tags never causes false edits like "руб" -> "рыб" or "тыс" -> "тис".
+# Standard Russian abbreviations, units, currency, short everyday nouns & common acronyms
+# protected strictly in Layer 2 (valid_words) so they never interfere with SymSpell typo targets
+# while preventing false edits like "руб" -> "рыб", "мфу" -> "мфц", or "нори" -> "ноги".
 BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "руб", "коп", "тыс", "млн", "млрд", "трлн", "шт", "уп", "компл", "экз", "ед",
     "кб", "мб", "гб", "тб", "пб", "кбит", "мбит", "гбит", "кбс", "мбс", "гбс",
@@ -208,6 +221,14 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "мфц", "фнс", "цб", "цбр", "мвд", "мчс", "гибдд", "фсс", "пфр", "сфр", "фссп", "роскомнадзор",
     "вуз", "ссуз", "нии", "ран", "мгу", "спбгу", "вшэ", "мфти", "мгту", "ржд", "жкх", "тсж", "дтп",
     "пвх", "ушм", "дсп", "лдсп", "двп", "мдф", "осб", "гбц", "грм", "птф", "акб", "чпу", "бкд", "кмк", "смб",
+    # Technical, electrical, automotive, medical, media & administrative Russian acronyms
+    "мфу", "узо", "пгу", "риб", "ган", "сми", "риа", "доп", "тэн", "эва", "сип", "лэп", "жби",
+    "озу", "пзу", "свч", "ибп", "гбо", "эбу", "двс", "акпп", "мкпп", "кпд",
+    "лфк", "узи", "мрт", "экг", "орви", "орз", "жкт", "цнс", "црб", "гкб",
+    "гто", "егэ", "огэ", "фсб", "фсо", "цод", "бпла", "эцп", "ккт", "офд", "эдо", "вэд", "оквэд", "октмо", "окпо",
+    # Short everyday/culinary/sport Russian terms protected in Layer 2 without SymSpell hijack risk
+    "бад", "бада", "бадом", "виб", "виба", "вибы", "вибов", "вибом", "вибами",
+    "нори", "казы", "кроп", "кропа", "кропы",
     "вк", "тг", "ютуб", "рутуб", "телега", "телеграм", "ватсап", "вайбер", "гугл", "яндекс",
     "авито", "сбер", "сбербанк", "втб", "тинькофф", "тбанк", "альфабанк", "вайлдберриз",
     "айфон", "айпад", "макбук", "андроид", "виндовс", "линукс", "гитхаб", "докер", "питон",
@@ -494,7 +515,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
-    parser.add_argument("--modern-words-version", default="2026.12.1", help="Provenance version tag for rulemma modern Russian lexicon")
+    parser.add_argument("--modern-words-version", default="2026.12.2", help="Provenance version tag for rulemma modern Russian lexicon")
     parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")
@@ -539,9 +560,11 @@ def main() -> int:
     print(f"[build_model] Loaded primary raw frequencies: {len(primary_raw):,} tokens")
 
     modern_words: set[str] = set(BUILTIN_CLEAN_TECH_WORDS.keys())
+    modern_words_loaded = False
     if args.modern_words_tsv and args.modern_words_tsv.exists():
         ext = load_word_set(args.modern_words_tsv)
         modern_words.update(ext)
+        modern_words_loaded = True
         print(f"[build_model] Loaded clean modern 2018-2026 forms: {len(modern_words):,} total")
 
     # Reject any known typo from every input layer upfront
@@ -667,28 +690,28 @@ def main() -> int:
 
         engine_min_ver = args.engine_min_version or ("0.2.0" if bigrams else "0.1.0")
 
-        provenance = {
-            "code_license": "MIT",
-            "model_data_license": "CC-BY-SA-3.0",
-            "model_data_license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
-            "third_party_licenses_file": "THIRD_PARTY_LICENSES",
-            "file_licenses": file_licenses,
-            "upstream_sources": [
-                {
-                    "name": "OpenCorpora via pymorphy3-dicts-ru",
-                    "version": dict_pkg_ver,
-                    "license": "CC-BY-SA-3.0",
-                    "url": "https://opencorpora.org/",
-                    "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
-                    "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries",
-                },
+        upstream_sources = [
+            {
+                "name": "OpenCorpora via pymorphy3-dicts-ru",
+                "version": dict_pkg_ver,
+                "license": "CC-BY-SA-3.0",
+                "url": "https://opencorpora.org/",
+                "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
+                "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries",
+            },
+        ]
+        if modern_words_loaded:
+            upstream_sources.append(
                 {
                     "name": "rulemma curated modern Russian 2018-2026 lexicon",
                     "version": args.modern_words_version,
                     "license": "MIT",
                     "url": "https://github.com/DimaKorshikov/rulemma",
                     "transformations": "Added clean modern technical and everyday Russian inflected forms",
-                },
+                }
+            )
+        upstream_sources.extend(
+            [
                 {
                     "name": "Unicode CLDR SI/IT unit names",
                     "version": "49",
@@ -702,7 +725,16 @@ def main() -> int:
                     "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
                     "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid",
                 },
-            ],
+            ]
+        )
+
+        provenance = {
+            "code_license": "MIT",
+            "model_data_license": "CC-BY-SA-3.0",
+            "model_data_license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
+            "third_party_licenses_file": "THIRD_PARTY_LICENSES",
+            "file_licenses": file_licenses,
+            "upstream_sources": upstream_sources,
             "quantization": {
                 "method": "log10-grid-v1",
                 "grid_steps": QUANT_GRID_STEPS,

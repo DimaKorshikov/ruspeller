@@ -73,14 +73,14 @@
 <text x="757" y="224" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#969B97">60 ват → ватт · --workers N</text>
 <rect x="24" y="254" width="294" height="52" rx="9" fill="#1B1F23" stroke="#2F353B" stroke-width="1"/>
 <rect x="24" y="264" width="3.5" height="32" rx="2" fill="#DF7E58"/>
-<text x="38" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#DF7E58">Модель 2026.12.1 (65k / 500k)</text>
-<text x="38" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">4.82 МиБ диск · 44.0 МиБ RSS · 36.3 МиБ Heap</text>
+<text x="38" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#DF7E58">Модель 2026.12.2 (65k / 500k)</text>
+<text x="38" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">4.82 МиБ диск · 42.8 МиБ RSS · 36.3 МиБ Heap</text>
 <rect x="333" y="254" width="294" height="52" rx="9" fill="#1B1F23" stroke="#2F353B" stroke-width="1"/>
 <rect x="333" y="264" width="3.5" height="32" rx="2" fill="#77B390"/>
 <text x="347" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#77B390">Защита чистых слов (Safe)</text>
-<text x="347" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">Broken 0.18% · Раскладка 0.00% (2 020 стр.)</text>
+<text x="347" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">Broken 0.08% · Раскладка 0.00% (2 020 стр.)</text>
 <rect x="642" y="254" width="294" height="52" rx="9" fill="#1B1F23" stroke="#2F353B" stroke-width="1"/>
 <rect x="642" y="264" width="3.5" height="32" rx="2" fill="#74A3C2"/>
 <text x="656" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#74A3C2">Качество и скорость (1 поток)</text>
-<text x="656" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">F1 60.9% / 49.9% · 197 592 слов/с</text>
+<text x="656" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">F1 62.0% / 50.6% · 183 324 слов/с</text>
 </svg>

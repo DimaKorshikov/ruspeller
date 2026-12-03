@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ruspell"
-version = "0.4.1"
+version = "0.4.2"
 description = "Быстрый корректор русских опечаток, склеек и раскладки клавиатуры по принципу «не навреди» на Go с нативными Python-биндингами (0 зависимостей)"
 readme = "README.md"
 license = "MIT AND BSD-3-Clause AND CC-BY-SA-3.0 AND Unicode-3.0"

@@ -47,7 +47,9 @@ static BOOL CALLBACK ruspell_fls_init_once(PINIT_ONCE once, PVOID param, PVOID *
 }
 
 static DWORD ruspell_ensure_fls_index(void) {
-    InitOnceExecuteOnce(&ruspell_fls_once, ruspell_fls_init_once, NULL, NULL);
+    if (!InitOnceExecuteOnce(&ruspell_fls_once, ruspell_fls_init_once, NULL, NULL)) {
+        return FLS_OUT_OF_INDEXES;
+    }
     return ruspell_fls_index;
 }
 

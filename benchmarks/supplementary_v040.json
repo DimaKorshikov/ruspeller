@@ -65,6 +65,7 @@
     }
   },
   "verified_4domain_eval_summary": {
+    "eval_version": "0.4.2",
     "rows_total": 617,
     "clean_rows": 566,
     "clean_words_total": 3251,
@@ -76,6 +77,38 @@
       "search_queries"
     ],
     "note": "Aggregated Evaluator v2.0 metrics on an anonymized, line-by-line verified 4-domain Russian corpus without an external brand whitelist.",
+    "ruspell_latest_safe_clean_by_domain": {
+      "written_news_ru": {
+        "clean_rows": 127,
+        "broken_words": 0,
+        "clean_words": 1555,
+        "broken_rate_pct": 0.0
+      },
+      "catalog_tags": {
+        "clean_rows": 142,
+        "broken_words": 6,
+        "clean_words": 505,
+        "broken_rate_pct": 1.19
+      },
+      "search_queries": {
+        "clean_rows": 159,
+        "broken_words": 28,
+        "clean_words": 810,
+        "broken_rate_pct": 3.46
+      },
+      "commercial_queries": {
+        "clean_rows": 138,
+        "broken_words": 21,
+        "clean_words": 381,
+        "broken_rate_pct": 5.51
+      },
+      "all_4_domains": {
+        "clean_rows": 566,
+        "broken_words": 55,
+        "clean_words": 3251,
+        "broken_rate_pct": 1.69
+      }
+    },
     "ruspell_0_4_0_safe_clean_by_domain": {
       "written_news_ru": {
         "clean_rows": 127,
@@ -110,7 +143,16 @@
     },
     "results": [
       {
-        "model": "ruspell 0.4.0 (Safe, Go)",
+        "model": "ruspell 0.4.2 (Safe, Go)",
+        "precision": 44.44,
+        "recall": 78.69,
+        "f1": 56.8,
+        "broken_rate_clean_pct": 1.69,
+        "news_clean_broken_pct": 0.0,
+        "layout_recall_pct": 96.4
+      },
+      {
+        "model": "ruspell 0.4.0 / 0.4.1 (Safe, Go)",
         "precision": 36.09,
         "recall": 78.69,
         "f1": 49.48,
@@ -147,11 +189,11 @@
       },
       {
         "model": "symspellpy 6.10 (униграммы ruspell)",
-        "precision": 2.67,
-        "recall": 24.59,
-        "f1": 4.82,
-        "broken_rate_clean_pct": 16.06,
-        "news_clean_broken_pct": 7.01,
+        "precision": 3.01,
+        "recall": 26.23,
+        "f1": 5.4,
+        "broken_rate_clean_pct": 15.16,
+        "news_clean_broken_pct": 6.75,
         "layout_recall_pct": 0.0
       },
       {
@@ -165,11 +207,11 @@
       },
       {
         "model": "symspellpy LookupCompound",
-        "precision": 1.12,
-        "recall": 22.95,
-        "f1": 2.14,
-        "broken_rate_clean_pct": 35.56,
-        "news_clean_broken_pct": 24.24,
+        "precision": 1.25,
+        "recall": 24.59,
+        "f1": 2.38,
+        "broken_rate_clean_pct": 34.17,
+        "news_clean_broken_pct": 24.05,
         "layout_recall_pct": 0.0
       }
     ]

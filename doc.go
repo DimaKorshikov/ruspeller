@@ -9,5 +9,6 @@
 //
 // Zero-Harm guardrails automatically preserve URLs, emails, hashtags, digits with
 // units, SKUs, Roman numerals, global Latin brands, acronyms, mid-sentence proper
-// nouns, and custom domain whitelists layered via zero-copy WithWhitelist/WithOverrides.
+// nouns, and custom domain whitelists layered via zero-copy WithWhitelist/WithWhitelistBytes
+// and WithOverrides/WithOverridesBytes.
 package ruspell

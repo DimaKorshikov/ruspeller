@@ -983,6 +983,9 @@ func readOSFileLimited(filePath string, maxBytes int) ([]byte, error) {
 // WithWhitelistFile loads a plain or gzip-compressed newline/TSV word list from path
 // and returns a lightweight zero-copy clone of Engine sharing the base model arenas.
 func (e *Engine) WithWhitelistFile(filePath string) (*Engine, error) {
+	if e == nil {
+		return nil, errors.New("ruspell: cannot layer whitelist onto nil Engine")
+	}
 	limits := activeLoadLimits
 	raw, err := readOSFileLimited(filePath, limits.maxCompressedBytes)
 	if err != nil {
@@ -998,6 +1001,9 @@ func (e *Engine) WithWhitelistFile(filePath string) (*Engine, error) {
 // WithOverridesFile loads a plain or gzip-compressed TSV overrides file (src<TAB>dst)
 // and returns a lightweight zero-copy clone of Engine sharing the base model arenas.
 func (e *Engine) WithOverridesFile(filePath string) (*Engine, error) {
+	if e == nil {
+		return nil, errors.New("ruspell: cannot layer overrides onto nil Engine")
+	}
 	limits := activeLoadLimits
 	raw, err := readOSFileLimited(filePath, limits.maxCompressedBytes)
 	if err != nil {
@@ -1008,6 +1014,108 @@ func (e *Engine) WithOverridesFile(filePath string) (*Engine, error) {
 		return nil, fmt.Errorf("ruspell: parse overrides %q: %w", filePath, err)
 	}
 	return e.WithOverrides(pairs), nil
+}
+
+// WithWhitelistBytes parses one or more in-memory plain UTF-8 or gzip-compressed
+// newline/TSV word lists (ideal for go:embed or preloaded byte buffers) and returns
+// a lightweight zero-copy clone of Engine sharing the base model arenas.
+//
+// Empty blobs are skipped. All blobs in a single call share cumulative compressed-size,
+// decompressed-size, and entry-count budgets (ErrModelLimitExceeded) as well as strict
+// UTF-8 validation. The resulting Engine produces the exact same Fingerprint() as loading
+// the identical words via WithWhitelist or WithWhitelistFile.
+func (e *Engine) WithWhitelistBytes(blobs ...[]byte) (*Engine, error) {
+	if e == nil {
+		return nil, errors.New("ruspell: cannot layer whitelist onto nil Engine")
+	}
+	limits := activeLoadLimits
+	wl := make(map[string]struct{}, len(e.whitelist)+64)
+	for k := range e.whitelist {
+		wl[k] = struct{}{}
+	}
+	remComp := limits.maxCompressedBytes
+	remDecomp := limits.maxDecompressedBytes
+	remEntries := limits.maxListEntries
+	for i, blob := range blobs {
+		if len(blob) == 0 {
+			continue
+		}
+		if len(blob) > remComp {
+			return nil, fmt.Errorf("ruspell: parse whitelist blob #%d: %w: combined compressed payload exceeds limit %d",
+				i, ErrModelLimitExceeded, limits.maxCompressedBytes)
+		}
+		remComp -= len(blob)
+		blobLimits := limits
+		blobLimits.maxCompressedBytes = len(blob)
+		blobLimits.maxDecompressedBytes = remDecomp
+		words, decompRead, err := parseWordListCounted(blob, remEntries, blobLimits)
+		if err != nil {
+			return nil, fmt.Errorf("ruspell: parse whitelist blob #%d: %w", i, err)
+		}
+		remDecomp -= decompRead
+		remEntries -= len(words)
+		for _, w := range words {
+			if norm := normalizeKey(strings.TrimSpace(w)); norm != "" {
+				wl[norm] = struct{}{}
+			}
+		}
+	}
+	cp := e.shallowClone()
+	cp.whitelist = wl
+	return cp, nil
+}
+
+// WithOverridesBytes parses one or more in-memory plain UTF-8 or gzip-compressed TSV
+// override blobs ("src<TAB>dst", ideal for go:embed or preloaded buffers) and returns
+// a lightweight zero-copy clone of Engine sharing the base model arenas.
+//
+// Blobs are layered in order (later rows/blobs deterministically win for duplicate normalized keys).
+// Empty blobs are skipped. All blobs in a single call share cumulative compressed-size,
+// decompressed-size, and accepted-entry-count budgets (ErrModelLimitExceeded, invariant to how
+// rows are split across blobs) as well as strict UTF-8 validation. The resulting Engine produces
+// the exact same Fingerprint() as WithOverridesFile or WithOverrides (when input map keys do not
+// collide after lowercase / ё→е normalization).
+func (e *Engine) WithOverridesBytes(blobs ...[]byte) (*Engine, error) {
+	if e == nil {
+		return nil, errors.New("ruspell: cannot layer overrides onto nil Engine")
+	}
+	limits := activeLoadLimits
+	ov := make(map[string]string, len(e.overrides)+64)
+	for k, v := range e.overrides {
+		ov[k] = v
+	}
+	remComp := limits.maxCompressedBytes
+	remDecomp := limits.maxDecompressedBytes
+	remEntries := limits.maxListEntries
+	for i, blob := range blobs {
+		if len(blob) == 0 {
+			continue
+		}
+		if len(blob) > remComp {
+			return nil, fmt.Errorf("ruspell: parse overrides blob #%d: %w: combined compressed payload exceeds limit %d",
+				i, ErrModelLimitExceeded, limits.maxCompressedBytes)
+		}
+		remComp -= len(blob)
+		blobLimits := limits
+		blobLimits.maxCompressedBytes = len(blob)
+		blobLimits.maxDecompressedBytes = remDecomp
+		pairs, accepted, decompRead, err := parseOverridesTSVCounted(blob, remEntries, blobLimits)
+		if err != nil {
+			return nil, fmt.Errorf("ruspell: parse overrides blob #%d: %w", i, err)
+		}
+		remDecomp -= decompRead
+		remEntries -= accepted
+		for k, v := range pairs {
+			nk := normalizeKey(strings.TrimSpace(k))
+			nv := strings.TrimSpace(v)
+			if nk != "" && nv != "" {
+				ov[nk] = nv
+			}
+		}
+	}
+	cp := e.shallowClone()
+	cp.overrides = ov
+	return cp, nil
 }
 
 // WithOptions returns a lightweight zero-copy clone of Engine with new default Options.

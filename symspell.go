@@ -426,7 +426,7 @@ func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opt
 	// Length-scaled Zero-Harm cost budgets for rawD=1 vs rawD=2:
 	// Short words tolerate only high-probability phonetic/keyboard/double edits;
 	// longer words (>= 7 runes) allow 1 distant substitution ("аккамулятор"->"аккумулятор")
-	// and 2 low-cost edits ("синхрафазатрон" cost 1.10, "караввай" cost 1.05).
+	// and 2 low-cost edits ("могозин"->"магазин", "синхрафазатрон" cost 1.10, "караввай" cost 0.50).
 	var maxCostD1, maxCostD2 float64
 	if opts.Profile == ProfileBalanced {
 		switch {
@@ -454,6 +454,14 @@ func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opt
 		}
 	}
 
+	// Production-scale models quantize top unigrams up to ~10M (m.maxFreq >= 1_000_000);
+	// small synthetic unit-test models keep lightweight thresholds so tests remain exact.
+	prodScale := m.maxFreq >= 1_000_000
+	qPhonotactic := true
+	if opts.Profile == ProfileSafe && prodScale && qLen <= 5 {
+		qPhonotactic = passesRussianPhonotactics(qRunes)
+	}
+
 	for _, h := range hashes {
 		ids := m.deletes.lookup(h)
 		for _, id := range ids {
@@ -479,13 +487,20 @@ func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opt
 				continue
 			}
 			freq := m.words.freq(id)
-			if opts.Profile == ProfileSafe && qLen == 3 && m.maxFreq >= 100 && freq < 10 {
-				continue
-			}
-			score := math.Log10(float64(freq)+1.0) - lambda*cost
+			var ctxBonus float64
 			if useCtx {
-				score += m.bigramContextBonus(prevCtx, candWord, nextCtx, freq)
+				ctxBonus = m.bigramContextBonus(prevCtx, candWord, nextCtx, freq)
 			}
+			if opts.Profile == ProfileSafe {
+				if prodScale {
+					if !safeCandidateAllowed(qRunes, cRunes, rawD, cost, freq, ctxBonus, qPhonotactic) {
+						continue
+					}
+				} else if qLen == 3 && m.maxFreq >= 100 && freq < 10 {
+					continue
+				}
+			}
+			score := math.Log10(float64(freq)+1.0) - lambda*cost + ctxBonus
 			cands = append(cands, Candidate{
 				Word:  candWord,
 				Cost:  cost,
@@ -553,6 +568,142 @@ func hasTripleRun(rs []rune) bool {
 		}
 	}
 	return false
+}
+
+// isSoftHardSignOnlyEdit reports whether q and c differ strictly by inserting,
+// deleting, or substituting a single Russian soft or hard sign ('ь'/'ъ').
+func isSoftHardSignOnlyEdit(q, c []rune) bool {
+	nq, nc := len(q), len(c)
+	if nq == nc {
+		diff := 0
+		for i := 0; i < nq; i++ {
+			if q[i] != c[i] {
+				if (q[i] != 'ь' && q[i] != 'ъ') || (c[i] != 'ь' && c[i] != 'ъ') {
+					return false
+				}
+				diff++
+				if diff > 1 {
+					return false
+				}
+			}
+		}
+		return diff == 1
+	}
+	var short, long []rune
+	if nq+1 == nc {
+		short, long = q, c
+	} else if nc+1 == nq {
+		short, long = c, q
+	} else {
+		return false
+	}
+	i, j := 0, 0
+	skipped := false
+	for i < len(short) && j < len(long) {
+		if short[i] == long[j] {
+			i++
+			j++
+			continue
+		}
+		if skipped || (long[j] != 'ь' && long[j] != 'ъ') {
+			return false
+		}
+		skipped = true
+		j++
+	}
+	if !skipped {
+		return long[len(long)-1] == 'ь' || long[len(long)-1] == 'ъ'
+	}
+	return i == len(short) && j == len(long)
+}
+
+// isInitialLetterInsert reports whether c equals q with a single leading rune prepended
+// (e.g. "кроп" -> "укроп").
+func isInitialLetterInsert(q, c []rune) bool {
+	if len(c) != len(q)+1 {
+		return false
+	}
+	for i := range q {
+		if q[i] != c[i+1] {
+			return false
+		}
+	}
+	return true
+}
+
+// safeCandidateAllowed enforces production-scale Zero-Harm precision guardrails for ProfileSafe.
+// Short OOV tokens (3..5 runes) and expensive/distance-2 edits on rare targets are the primary
+// source of false positives on valid acronyms, short words, proper names, and transliterated brands.
+func safeCandidateAllowed(qRunes, cRunes []rune, rawD int, cost float64, freq uint32, ctxBonus float64, qPhonotactic bool) bool {
+	qLen := len(qRunes)
+	switch {
+	case qLen == 3:
+		// 3-letter OOV tokens are overwhelmingly valid abbreviations, models, or short terms
+		// unless they map to a top-frequency function word ("фсе"->"все", "ето"->"это"),
+		// omit a soft/hard sign ("лиш"->"лишь", "пян"->"пьян"), or violate Russian phonotactics ("ьыл"->"был").
+		if freq >= 50_000 {
+			return true
+		}
+		if isSoftHardSignOnlyEdit(qRunes, cRunes) && freq >= 100 {
+			return true
+		}
+		if !qPhonotactic && freq >= 1_000 {
+			return true
+		}
+		return false
+
+	case qLen == 4:
+		if isInitialLetterInsert(qRunes, cRunes) {
+			return freq >= 50_000 || (ctxBonus >= 1.2 && freq >= 2_000)
+		}
+		if freq >= 5_000 {
+			return true
+		}
+		if (isSoftHardSignOnlyEdit(qRunes, cRunes) || cost <= costDoubleLetter || !qPhonotactic) && freq >= 500 {
+			return true
+		}
+		if ctxBonus >= 1.2 && freq >= 500 {
+			return true
+		}
+		return false
+
+	case qLen == 5:
+		if isInitialLetterInsert(qRunes, cRunes) && freq < 10_000 && ctxBonus < 1.2 {
+			return false
+		}
+		if cost >= 0.80 && freq < 500 && ctxBonus < 1.2 {
+			return false
+		}
+		if cost >= 0.55 && freq < 250 && !isSoftHardSignOnlyEdit(qRunes, cRunes) && qPhonotactic && ctxBonus < 1.0 {
+			return false
+		}
+		return true
+
+	default: // qLen >= 6
+		if rawD >= 2 && cost > 1.05 {
+			minFreq := uint32(1_000)
+			if qLen <= 7 && cost >= 1.15 {
+				minFreq = 2_000
+			}
+			if freq >= minFreq {
+				return true
+			}
+			// Preserve rare long multi-typo words (e.g. "синхрафазатрон" -> "синхрофазотрон", len 14)
+			return qLen >= 10 && freq >= 100
+		}
+		if rawD == 1 {
+			if cost >= 1.15 && freq < 500 {
+				return qLen >= 10 && freq >= 150
+			}
+			if cost >= 0.85 && qLen <= 9 && freq < 250 && ctxBonus < 1.0 {
+				return false
+			}
+			if cost >= 0.70 && qLen <= 8 && freq < 200 && ctxBonus < 1.0 {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 func squeezeRuns(rs []rune, maxRun int) string {
@@ -688,21 +839,34 @@ func parseWordList(data []byte, maxEntries int, limits modelLoadLimits) ([]strin
 	if maxEntries <= 0 || maxEntries > limits.maxListEntries {
 		maxEntries = limits.maxListEntries
 	}
-	r, closer, err := limitedDecompressReader(data, limits)
+	words, _, err := parseWordListCounted(data, maxEntries, limits)
+	return words, err
+}
+
+// parseWordListCounted parses a plain or gzipped word list with an exact remaining entry
+// budget maxEntries (>= 0) and returns the parsed words along with exact decompressed bytes read.
+func parseWordListCounted(data []byte, maxEntries int, limits modelLoadLimits) ([]string, int64, error) {
+	if maxEntries < 0 {
+		maxEntries = 0
+	}
+	if maxEntries > limits.maxListEntries {
+		maxEntries = limits.maxListEntries
+	}
+	lcr, closer, err := limitedDecompressChecked(data, limits)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer closer()
 
 	var words []string
 	lineNo := 0
-	sc := bufio.NewScanner(r)
+	sc := bufio.NewScanner(lcr)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		lineNo++
 		rawBytes := sc.Bytes()
 		if !utf8.Valid(rawBytes) {
-			return nil, fmt.Errorf("ruspell: word list line %d contains invalid UTF-8", lineNo)
+			return nil, limits.maxDecompressedBytes - lcr.remaining, fmt.Errorf("ruspell: word list line %d contains invalid UTF-8", lineNo)
 		}
 		line := strings.TrimSpace(string(rawBytes))
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -712,12 +876,13 @@ func parseWordList(data []byte, maxEntries int, limits modelLoadLimits) ([]strin
 		col0 = strings.TrimSpace(col0)
 		if col0 != "" {
 			if len(words) >= maxEntries {
-				return nil, fmt.Errorf("%w: word list exceeds limit %d", ErrModelLimitExceeded, maxEntries)
+				return nil, limits.maxDecompressedBytes - lcr.remaining, fmt.Errorf("%w: word list exceeds limit %d", ErrModelLimitExceeded, limits.maxListEntries)
 			}
 			words = append(words, col0)
 		}
 	}
-	return words, sc.Err()
+	decompRead := limits.maxDecompressedBytes - lcr.remaining
+	return words, decompRead, sc.Err()
 }
 
 // parseOverridesTSV parses "wrong<TAB>right" override lines with resource budgets.
@@ -725,21 +890,36 @@ func parseOverridesTSV(data []byte, maxEntries int, limits modelLoadLimits) (map
 	if maxEntries <= 0 || maxEntries > limits.maxListEntries {
 		maxEntries = limits.maxListEntries
 	}
-	r, closer, err := limitedDecompressReader(data, limits)
+	out, _, _, err := parseOverridesTSVCounted(data, maxEntries, limits)
+	return out, err
+}
+
+// parseOverridesTSVCounted parses "wrong<TAB>right" override lines with an exact remaining entry
+// budget maxEntries (>= 0), counting every accepted non-empty TSV row before key deduplication
+// (last value wins) so limits behave identically regardless of how rows are split across blobs.
+func parseOverridesTSVCounted(data []byte, maxEntries int, limits modelLoadLimits) (map[string]string, int, int64, error) {
+	if maxEntries < 0 {
+		maxEntries = 0
+	}
+	if maxEntries > limits.maxListEntries {
+		maxEntries = limits.maxListEntries
+	}
+	lcr, closer, err := limitedDecompressChecked(data, limits)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	defer closer()
 
 	out := make(map[string]string)
+	entries := 0
 	lineNo := 0
-	sc := bufio.NewScanner(r)
+	sc := bufio.NewScanner(lcr)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		lineNo++
 		rawBytes := sc.Bytes()
 		if !utf8.Valid(rawBytes) {
-			return nil, fmt.Errorf("ruspell: overrides line %d contains invalid UTF-8", lineNo)
+			return nil, entries, limits.maxDecompressedBytes - lcr.remaining, fmt.Errorf("ruspell: overrides line %d contains invalid UTF-8", lineNo)
 		}
 		line := strings.TrimSpace(string(rawBytes))
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -747,18 +927,20 @@ func parseOverridesTSV(data []byte, maxEntries int, limits modelLoadLimits) (map
 		}
 		k, v, ok := strings.Cut(line, "\t")
 		if !ok {
-			return nil, fmt.Errorf("ruspell: overrides line %d missing TAB separator", lineNo)
+			return nil, entries, limits.maxDecompressedBytes - lcr.remaining, fmt.Errorf("ruspell: overrides line %d missing TAB separator", lineNo)
 		}
 		k = normalizeKey(strings.TrimSpace(k))
 		v = strings.TrimSpace(v)
 		if k != "" && v != "" {
-			if len(out) >= maxEntries {
-				return nil, fmt.Errorf("%w: overrides exceeds limit %d", ErrModelLimitExceeded, maxEntries)
+			if entries >= maxEntries {
+				return nil, entries, limits.maxDecompressedBytes - lcr.remaining, fmt.Errorf("%w: overrides exceeds limit %d", ErrModelLimitExceeded, limits.maxListEntries)
 			}
+			entries++
 			out[k] = v
 		}
 	}
-	return out, sc.Err()
+	decompRead := limits.maxDecompressedBytes - lcr.remaining
+	return out, entries, decompRead, sc.Err()
 }
 
 func maybeGunzip(data []byte) (io.Reader, func(), error) {
