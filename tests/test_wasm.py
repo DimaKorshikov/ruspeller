@@ -101,6 +101,10 @@ async function boot(wasmFile) {
   if (!l1.ok || l1.data !== "привет мир") throw new Error("thin fix_layout failed: " + JSON.stringify(l1));
   const l2 = JSON.parse(globalThis.ruspellCall("fix_layout", "купить xiaomi bosch iphone"));
   if (!l2.ok || l2.data !== "купить xiaomi bosch iphone") throw new Error("thin guardrail failed");
+  for (const keep of ['<span class="x">Билайн</span>', "Женщины&nbsp;Павла", "nbsp", "Tctl", "Light Effect Key."]) {
+    const lk = JSON.parse(globalThis.ruspellCall("fix_layout", keep));
+    if (!lk.ok || lk.data !== keep) throw new Error("thin v0.4.4 guardrail failed for " + keep + ": " + JSON.stringify(lk));
+  }
 
   // 2. Core profile with full on-demand model load
   const coreInfo = await boot(corePath);

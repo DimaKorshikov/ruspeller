@@ -558,6 +558,219 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
             ):
                 self.assertEqual(self.sp.fix(phrase, profile=prof), phrase, f"profile={prof} broke {phrase!r}")
 
+    def test_v044_html_layout_merge_and_lexicon(self) -> None:
+        for prof in ("safe", "balanced"):
+            for phrase in (
+                '<span class="x">Билайн</span>',
+                "<span",
+                "<br>",
+                "Женщины&nbsp;Павла Филонова.",
+                "nbsp",
+                "Tctl",
+                "Ctrl",
+                "Light Effect Key.",
+                "Key.",
+                "Next.",
+                "Fit.",
+                "типа Б или",
+                "пункта Б или В",
+                "размер от S до М",
+                "РАЗМЕР ОТ S ДО М",
+                "небыстро",
+                "сделать ревью кода",
+                "одевается в секонде",
+                "учебник математики 3 класс моро в 2 частях",
+                "даркстор и вентзазор",
+                "«https://example.com/?a=1&amp;ghbdtn»",
+                "example.com/?x=1&amp;ghbdtn",
+                "слово&nbsp;—https://example.com/?a=1&amp;ghbdtn",
+                "https://example.com/Москва—ghbdtn?a=1&b=2",
+                "https://example.com/«Москва»/ghbdtn?a=1&b=2",
+                "https://example.com/search?flags=a&unused;ghbdtn",
+                "https://example.com/search?flags=a&notused;ghbdtn",
+                '"ghbdtn"@example.com',
+                '"ghbdtn"@example.com.',
+                '"ghbdtn vbh"@example.com',
+                '"ghbdtn vbh"@[192.0.2.1]',
+                '"ghbdtn vbh"@[ 192.0.2.1 ]',
+                '"ghbdtn vbh"@[\r\n 192.0.2.1 ]',
+                "ghbdtn@[ 192.0.2.1 ]",
+                "<input data-x\u00a0ghbdtn>",
+                "<x-catalog-product-recommendation-card ghbdtn>",
+                "<x-item.v2 ghbdtn>",
+                "<x-😀 ghbdtn>",
+                "<![CDATA[ghbdtn]]>",
+                "<!-- ghbdtn",
+            ):
+                self.assertEqual(self.sp.fix(phrase, profile=prof), phrase, f"profile={prof} broke {phrase!r}")
+            self.assertEqual(self.sp.fix("<span>могозин</span>", profile=prof), "<span>магазин</span>")
+            self.assertEqual(self.sp.fix('<a id="ghbdtn">могозин</a>', profile=prof), '<a id="ghbdtn">магазин</a>')
+            self.assertEqual(
+                self.sp.fix('<div title=текст id="ghbdtn">могозин</div>', profile=prof),
+                '<div title=текст id="ghbdtn">магазин</div>',
+            )
+            self.assertEqual(
+                self.sp.fix('<div data-имя="x" id="ghbdtn">vbh</div>', profile=prof),
+                '<div data-имя="x" id="ghbdtn">мир</div>',
+            )
+            self.assertEqual(
+                self.sp.fix('<button @click="go" id="ghbdtn">vbh</button>', profile=prof),
+                '<button @click="go" id="ghbdtn">мир</button>',
+            )
+            self.assertEqual(
+                self.sp.fix('<div data-и\u0306мя="x" id="ghbdtn">vbh</div>', profile=prof),
+                '<div data-и\u0306мя="x" id="ghbdtn">мир</div>',
+            )
+            self.assertEqual(
+                self.sp.fix('<div data-a\u00a0b="x" id="ghbdtn">vbh</div>', profile=prof),
+                '<div data-a\u00a0b="x" id="ghbdtn">мир</div>',
+            )
+            self.assertEqual(
+                self.sp.fix("<svg><g data-ghbdtn>ghbdtn</g></svg>", profile=prof),
+                "<svg><g data-ghbdtn>привет</g></svg>",
+            )
+            self.assertEqual(
+                self.sp.fix('<поле id="ghbdtn">ghbdtn</поле>', profile=prof),
+                '<поле id="ghbdtn">привет</поле>',
+            )
+            self.assertEqual(
+                self.sp.fix('<℮ id="ghbdtn">ghbdtn</℮>', profile=prof),
+                '<℮ id="ghbdtn">привет</℮>',
+            )
+            self.assertEqual(
+                self.sp.fix("<SKU>ghbdtn</SKU>", profile=prof),
+                "<SKU>привет</SKU>",
+            )
+            self.assertEqual(
+                self.sp.fix("<ID>ghbdtn</ID>", profile=prof),
+                "<ID>привет</ID>",
+            )
+            import xml.etree.ElementTree as ET
+
+            xml_ent_in = '<!DOCTYPE SKU [<!ENTITY ghbdtn "hello">]><SKU>&ghbdtn;</SKU>'
+            xml_ent_out = self.sp.fix(xml_ent_in, profile=prof)
+            self.assertEqual(xml_ent_out, xml_ent_in)
+            root = ET.fromstring(xml_ent_out)
+            self.assertEqual(root.tag, "SKU")
+            self.assertEqual(root.text, "hello")
+
+            xml_dtd_in = '<!DOCTYPE ghbdtn [<!ENTITY vbh "hello"> <!ENTITY rb "]">]><ghbdtn>&vbh; &rb; ghbdtn</ghbdtn>'
+            xml_dtd_out = self.sp.fix(xml_dtd_in, profile=prof)
+            self.assertEqual(
+                xml_dtd_out,
+                '<!DOCTYPE ghbdtn [<!ENTITY vbh "hello"> <!ENTITY rb "]">]><ghbdtn>&vbh; &rb; привет</ghbdtn>',
+            )
+            root2 = ET.fromstring(xml_dtd_out)
+            self.assertEqual(root2.tag, "ghbdtn")
+            self.assertEqual(root2.text, "hello ] привет")
+
+            xml_short_in = '<!DOCTYPE SKU [<!ENTITY x "hello">]><SKU>&x;</SKU>'
+            self.assertEqual(self.sp.fix(xml_short_in, profile=prof), xml_short_in)
+            self.assertEqual(ET.fromstring(self.sp.fix(xml_short_in, profile=prof)).text, "hello")
+
+            xml_ogham_in = '<!DOCTYPE SKU [<!ENTITY ghbdtn\u1680vbh "hello">]><SKU>abc&ghbdtn\u1680vbh;</SKU>'
+            self.assertEqual(self.sp.fix(xml_ogham_in, profile=prof), xml_ogham_in)
+            xml_cyr_in = '<!DOCTYPE SKU [<!ENTITY _моя_сущность "hello">]><SKU>abc&_моя_сущность; vbh</SKU>'
+            xml_cyr_out = self.sp.fix(xml_cyr_in, profile=prof)
+            self.assertEqual(
+                xml_cyr_out,
+                '<!DOCTYPE SKU [<!ENTITY _моя_сущность "hello">]><SKU>abc&_моя_сущность; мир</SKU>',
+            )
+            self.assertEqual(ET.fromstring(xml_cyr_out).text, "abchello мир")
+
+            md_url_in = "[ссылка](https://example.com/search?flags=a&unused;ghbdtn)"
+            self.assertEqual(self.sp.fix(md_url_in, profile=prof), md_url_in)
+            self.assertEqual(
+                self.sp.fix("[могозин](https://example.com/search?flags=a&unused;ghbdtn)", profile=prof),
+                "[магазин](https://example.com/search?flags=a&unused;ghbdtn)",
+            )
+            self.assertEqual(
+                self.sp.fix("<https://example.com/search?flags=a&unused;ghbdtn>", profile=prof),
+                "<https://example.com/search?flags=a&unused;ghbdtn>",
+            )
+            self.assertEqual(
+                self.sp.fix("[могозин](<https://example.com/search?flags=a&unused;ghbdtn>)", profile=prof),
+                "[магазин](<https://example.com/search?flags=a&unused;ghbdtn>)",
+            )
+            self.assertEqual(
+                self.sp.fix("[x](https://a.ru/?x=a&nbsp;ghbdtn)", profile=prof),
+                "[x](https://a.ru/?x=a&nbsp;ghbdtn)",
+            )
+            self.assertEqual(self.sp.fix("[x](../ghbdtn)", profile=prof), "[x](../ghbdtn)")
+            self.assertEqual(
+                self.sp.fix("[Файл](архив/отчет.pdf?автор=ghbdtn)", profile=prof),
+                "[Файл](архив/отчет.pdf?автор=ghbdtn)",
+            )
+            self.assertEqual(self.sp.fix("[Файл](отчот.pdf)", profile=prof), "[Файл](отчот.pdf)")
+            self.assertEqual(self.sp.fix("[Файл](отчот/)", profile=prof), "[Файл](отчот/)")
+            self.assertEqual(self.sp.fix("[Файл](отчот.pdf#)", profile=prof), "[Файл](отчот.pdf#)")
+            self.assertEqual(self.sp.fix("[Файл](отчот.pdf?)", profile=prof), "[Файл](отчот.pdf?)")
+            self.assertEqual(self.sp.fix("[слово](могозин?)", profile=prof), "[слово](магазин?)")
+            self.assertEqual(
+                self.sp.fix("[label](https://example.com/a)ghbdtn", profile=prof),
+                "[label](https://example.com/a)привет",
+            )
+            self.assertEqual(
+                self.sp.fix("[x](https://a.ru/a)[могозин](https://b.ru)", profile=prof),
+                "[x](https://a.ru/a)[магазин](https://b.ru)",
+            )
+            self.assertEqual(
+                self.sp.fix("[слово](могозин)", profile=prof),
+                "[слово](магазин)",
+            )
+            self.assertEqual(
+                self.sp.fix("ghbdtn=www.foo@example.com", profile=prof),
+                "ghbdtn=www.foo@example.com",
+            )
+            self.assertEqual(
+                self.sp.fix("текст=example.com/?a=1&unused;ghbdtn", profile=prof),
+                "текст=example.com/?a=1&unused;ghbdtn",
+            )
+            pi_recover_in = "<!oops[ <?pi ghbdtn ?> <?broken ]>"
+            self.assertEqual(self.sp.fix(pi_recover_in, profile=prof), pi_recover_in)
+            self.assertEqual(
+                self.sp.fix('<x-widget hidden id="ghbdtn">могозин</x-widget>', profile=prof),
+                '<x-widget hidden id="ghbdtn">магазин</x-widget>',
+            )
+            self.assertEqual(
+                self.sp.fix('<a title="open <b id=ghbdtn>vbh</b>', profile=prof),
+                '<a title="open <b id=ghbdtn>мир</b>',
+            )
+            self.assertEqual(self.sp.fix("<!-- ok --> ghbdtn", profile=prof), "<!-- ok --> привет")
+            self.assertEqual(self.sp.fix("ghbdtn&nbsp;user@example.com", profile=prof), "привет&nbsp;user@example.com")
+            self.assertEqual(
+                self.sp.fix("слово&nbsp;«https://example.com/?a=1&amp;x»&nbsp;ghbdtn", profile=prof),
+                "слово&nbsp;«https://example.com/?a=1&amp;x»&nbsp;привет",
+            )
+            self.assertEqual(
+                self.sp.fix("https://example.com/a&nLt;ghbdtn", profile=prof),
+                "https://example.com/a&nLt;привет",
+            )
+            self.assertEqual(
+                self.sp.fix("https://example.com/a&nGt;ghbdtn", profile=prof),
+                "https://example.com/a&nGt;привет",
+            )
+            self.assertEqual(
+                self.sp.fix("https://example.com/abc&#0000000160;ghbdtn", profile=prof),
+                "https://example.com/abc&#0000000160;привет",
+            )
+            self.assertEqual(self.sp.fix("ghbdtn<br>vbh", profile=prof), "привет<br>мир")
+            self.assertEqual(self.sp.fix("</span>ghbdtn", profile=prof), "</span>привет")
+            self.assertEqual(self.sp.fix("<span>pyf.</span>", profile=prof), "<span>знаю</span>")
+            self.assertEqual(self.sp.fix("ОБHF<JNRF", profile=prof), "ОБРАБОТКА")
+            self.assertEqual(self.sp.fix("могозин&nbsp;павла", profile=prof), "магазин&nbsp;павла")
+            self.assertEqual(self.sp.fix("k.,k.", profile=prof), "люблю")
+            self.assertEqual(
+                self.sp.fix("прописи для дошклников 5-6 лет отзывы", profile=prof),
+                "прописи для дошкольников 5-6 лет отзывы",
+            )
+        with RuSpell("none") as no_model:
+            self.assertEqual(no_model.fix("<fyr"), "Банк")
+            self.assertEqual(no_model.fix("ghbdtn<br>vbh"), "привет<br>мир")
+            self.assertEqual(no_model.fix('<a id="ghbdtn">vbh</a>'), '<a id="ghbdtn">мир</a>')
+        for w in ("небыстро", "ревью", "код-ревью", "секонде", "моро", "даркстор", "вентзазор", "предзаполнен"):
+            self.assertTrue(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == True")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -263,6 +263,20 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "грейсовый", "грейсовая", "грейсовое", "грейсовые",
     "грейсового", "грейсовой", "грейсовою", "грейсовых", "грейсовому",
     "грейсовым", "грейсовыми", "грейсовом", "грейсовую",
+    # Dictionary solid ne- adverbs & frequent modern IT/editorial loanwords absent from OpenCorpora 2015
+    "небыстро", "негладко", "неслабо", "нежирно", "незвонко", "непыльно", "несвежо",
+    "нетепло", "нетяжело", "ненизко", "неузко", "немягко", "нежестко", "непусто", "некисло", "негорько",
+    "ревью", "ревьюер", "ревьюера", "ревьюеру", "ревьюером", "ревьюере",
+    "ревьюеры", "ревьюеров", "ревьюерам", "ревьюерами", "ревьюерах",
+    "ревьюить", "ревьюил", "ревьюила", "ревьюили", "ревьюит", "ревьюят", "код-ревью",
+    "превьюшка", "превьюшки", "превьюшку", "превьюшке", "превьюшкой", "превьюшек",
+    "вьювер", "вьювера", "вьюверу", "вьювером", "вьювере", "вьюверы", "вьюверов",
+    # Everyday colloquial noun "секонд" (second-hand shop) & encyclopedic surname "Моро"
+    "секонд", "секонда", "секонду", "секондом", "секонде",
+    "секонды", "секондов", "секондам", "секондами", "секондах",
+    "секонд-хенд", "секонд-хенда", "секонд-хенду", "секонд-хендом", "секонд-хенде",
+    "секонд-хенды", "секонд-хендов", "секонд-хендам", "секонд-хендами", "секонд-хендах",
+    "моро",
     "вк", "тг", "ютуб", "рутуб", "телега", "телеграм", "ватсап", "вайбер", "гугл", "яндекс",
     "авито", "сбер", "сбербанк", "втб", "тинькофф", "тбанк", "альфабанк", "вайлдберриз",
     "айфон", "айпад", "макбук", "андроид", "виндовс", "линукс", "гитхаб", "докер", "питон",
@@ -549,7 +563,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
-    parser.add_argument("--modern-words-version", default="2026.12.3", help="Provenance version tag for rulemma modern Russian lexicon")
+    parser.add_argument("--modern-words-version", default="2026.12.4", help="Provenance version tag for rulemma modern Russian lexicon")
     parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")

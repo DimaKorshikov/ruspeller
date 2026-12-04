@@ -3,6 +3,8 @@ package ruspell
 import (
 	"math"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // splitParticlesRight are Russian colloquial enclitic particles frequently glued to
@@ -454,6 +456,12 @@ func (e *Engine) tryMergeTokens(
 
 	// 3a. At least one fragment is OOV ("време ни" -> "времени", "полу слова" -> "полуслова")
 	if !v0 || !v1 {
+		// Never glue a single uppercase Cyrillic designation letter onto an already-valid
+		// Russian word ("Б или", "ТИПА Б ИЛИ", "РАЗМЕР ОТ S ДО М", "ДО М", "ЗА Л").
+		// Genuine sentence-start splits ("П ривет", "С пасибо") have an OOV right fragment !v1.
+		if (isSingleUpperLetter(t0.Text) && !v0 && v1) || (isSingleUpperLetter(t1.Text) && v0 && !v1) {
+			return mergeProposal{}, false
+		}
 		// Never glue an OOV typo onto a following single-letter Russian preposition/conjunction
 		// (e.g. "с рисунко в альбоме" must fix "рисунко"->"рисунком", NOT merge "рисунко в"->"рисунков").
 		if !v0 && isSingleLetterRUFunctionWord(w1) {
@@ -553,6 +561,11 @@ func isMergeEligibleToken(e *Engine, model *unigramModel, tok token, opts Option
 	if hasMixedInternalCase(tok.Text) {
 		return false
 	}
+	// Single uppercase Cyrillic designation letter mid-sentence (both t0 and t1/t2:
+	// "типа Б или", "пункта Б или В", "размер от S до М", "выход в зал Б"): never merge!
+	if textHasLower && !atSentenceStart && isSingleUpperLetter(tok.Text) {
+		return false
+	}
 	if opts.Profile == ProfileSafe && !atSentenceStart && isTitleCaseWord(tok.Text) {
 		return false
 	}
@@ -566,6 +579,14 @@ func isMergeEligibleToken(e *Engine, model *unigramModel, tok token, opts Option
 		}
 	}
 	return true
+}
+
+func isSingleUpperLetter(s string) bool {
+	if s == "" {
+		return false
+	}
+	r, sz := utf8.DecodeRuneInString(s)
+	return sz == len(s) && unicode.IsUpper(r)
 }
 
 // isRussianCompoundPrefix reports productive Russian compound prefixoids ("авто-", "само-",

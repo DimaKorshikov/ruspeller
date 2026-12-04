@@ -12,7 +12,7 @@ from ruspell import RuSpell  # noqa: E402
 
 
 def main() -> None:
-    with RuSpell(ROOT / "model", min_version="0.4.3", strict_version=True) as sp:
+    with RuSpell(ROOT / "model", min_version="0.4.4", strict_version=True) as sp:
         info = sp.version_info()
         print(
             f"ruspell {info['library_version']} (ABI={info['abi_version']}, "

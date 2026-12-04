@@ -1367,6 +1367,26 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 				}
 			}
 
+			// Zero-Harm Latin-phrase guard: if a token only converted by swallowing trailing
+			// sentence punctuation ('.', ',', ';', ':') with NO internal QWERTY punctuation,
+			// and it immediately follows a real Latin word in the same clause (e.g. "Light Effect Key.",
+			// "Press Mode Foo."), NEVER corrupt the Latin phrase end into Cyrillic!
+			if !opts.ByWords && !opts.IgnoreLatin && strongRealLatin > 0 {
+				for i := clauseStart + 1; i < clauseEnd; i++ {
+					if !layoutDecs[i].trailingPunctOnly || !layoutDecs[i].convert {
+						continue
+					}
+					prev := tokens[i-1]
+					if prev.Kind == tokWord && isPureLatinWord(prev.Text) && len(prev.Text) >= 2 &&
+						!layoutDecs[i-1].convert && !layoutDecs[i-1].ambiguous {
+						if layoutDecs[i].strong {
+							strongENToRU--
+						}
+						layoutDecs[i] = layoutDecision{}
+					}
+				}
+			}
+
 			// Pass 2 (strictly scoped to this clause & local neighbors within distance <= 2):
 			// promote short ambiguous EN->RU tokens ("d"->"в", "yf"->"на", "z"->"я")
 			// only when surrounded by strong EN->RU words and NOT preceded by a Cyrillic word

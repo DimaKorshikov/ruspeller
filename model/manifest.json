@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "model_version": "2026.12.3",
+  "model_version": "2026.12.4",
   "engine_min_version": "0.2.0",
   "files": {
     "unigrams": "unigrams.tsv.gz",
@@ -9,12 +9,12 @@
   },
   "counts": {
     "unigrams": 65000,
-    "valid_words": 2999078,
+    "valid_words": 2999208,
     "bigrams": 500000
   },
   "sha256": {
-    "unigrams.tsv.gz": "d8b188d39607c2b99de7981cdb0059becadd691d99b7a18d2302fbbf4f2badcb",
-    "valid_words.fc.gz": "1da473449b13115261dd1128748ae716694e4a33ae1480ebae3bfe4be2b168de",
+    "unigrams.tsv.gz": "bfbd3b254797ec44888f018d3babe5f81333e47266449bf22c1ea621efbd58d0",
+    "valid_words.fc.gz": "84726cd345c0b165b158c1f3448ffcb6198c99ce23b85cc4a2732bb6d79bafcd",
     "bigrams.tsv.gz": "ff5ee4c359ce85fb783f497a4d63777ca7137302cf5b85afc80abd27cb50fa66"
   },
   "provenance": {
@@ -38,7 +38,7 @@
       },
       {
         "name": "rulemma curated modern Russian 2018-2026 lexicon",
-        "version": "2026.12.3",
+        "version": "2026.12.4",
         "license": "MIT",
         "url": "https://github.com/DimaKorshikov/rulemma",
         "transformations": "Added clean modern technical and everyday Russian inflected forms"
@@ -52,7 +52,7 @@
       },
       {
         "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
-        "version": "2026.12.3",
+        "version": "2026.12.4",
         "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
         "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid"
       }

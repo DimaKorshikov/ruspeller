@@ -482,6 +482,13 @@ func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opt
 			costLimit := maxCostD1
 			if rawD >= 2 {
 				costLimit = maxCostD2
+				// Long words (qLen >= 10) missing exactly 2 letters including a silent 'ь'/'ъ'
+				// (e.g. "дошклников" -> "дошкольников", cost 0.85+0.55=1.40): exact subsequence
+				// match has virtually zero false-positive risk even in ProfileSafe.
+				if opts.Profile == ProfileSafe && qLen >= 10 && costLimit < 1.45 &&
+					isTwoInsertionsWithSoftHardSign(qRunes, cRunes) {
+					costLimit = 1.45
+				}
 			}
 			if cost > costLimit {
 				continue
@@ -629,6 +636,44 @@ func isInitialLetterInsert(q, c []rune) bool {
 		}
 	}
 	return true
+}
+
+// isTwoInsertionsWithSoftHardSign reports whether q is an exact ordered subsequence of c
+// with len(c) == len(q)+2 and at least one of the two omitted runes is 'ь' or 'ъ'
+// (e.g. "дошклников" -> "дошкольников").
+func isTwoInsertionsWithSoftHardSign(q, c []rune) bool {
+	if len(c) != len(q)+2 {
+		return false
+	}
+	i, j := 0, 0
+	skipped := 0
+	hasSign := false
+	for i < len(q) && j < len(c) {
+		if q[i] == c[j] {
+			i++
+			j++
+			continue
+		}
+		if c[j] == 'ь' || c[j] == 'ъ' {
+			hasSign = true
+		}
+		skipped++
+		if skipped > 2 {
+			return false
+		}
+		j++
+	}
+	for j < len(c) {
+		if c[j] == 'ь' || c[j] == 'ъ' {
+			hasSign = true
+		}
+		skipped++
+		if skipped > 2 {
+			return false
+		}
+		j++
+	}
+	return i == len(q) && skipped == 2 && hasSign
 }
 
 // safeCandidateAllowed enforces production-scale Zero-Harm precision guardrails for ProfileSafe.

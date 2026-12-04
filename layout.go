@@ -83,12 +83,13 @@ func ConvertRUToEN(s string) string {
 
 // layoutDecision holds the result of evaluating one token for EN->RU layout conversion.
 type layoutDecision struct {
-	convert    bool
-	strong     bool // high confidence without sentence context
-	ambiguous  bool // short/borderline token convertible only in EN->RU sentence context
-	trimmedEnd int  // byte length within tok.Text that is actually converted (keeps trailing real punct)
-	converted  string
-	confidence float64
+	convert           bool
+	strong            bool // high confidence without sentence context
+	ambiguous         bool // short/borderline token convertible only in EN->RU sentence context
+	trailingPunctOnly bool // converted only via trailing sentence punct ('.', ',', ';', ':') with no internal QWERTY punct
+	trimmedEnd        int  // byte length within tok.Text that is actually converted (keeps trailing real punct)
+	converted         string
+	confidence        float64
 }
 
 // evaluateLayoutToken evaluates whether an ASCII token was typed in wrong QWERTY layout.
@@ -140,15 +141,52 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool,
 	hasTrailingPunct := trimmedLen > 0 && trimmedLen < len(s)
 	if hasTrailingPunct {
 		trimLow := strings.ToLower(trimStr)
+		hasInternalPunct := hasInternalQWERTYPunct(trimStr)
+		// Zero-Harm guard: when the ONLY QWERTY layout punctuation in s is trailing sentence
+		// punctuation ('.', ',', ';', ':'), NEVER swallow it to turn a protected/whitelisted
+		// Latin word into Russian (e.g. "Key." -> "Луню", "Next." -> "Тучею", "Fit." -> "Ашею").
+		if !hasInternalPunct {
+			if _, isProt := protectedLatinWords[trimLow]; isProt {
+				return layoutDecision{}
+			}
+			if e != nil && len(e.whitelist) > 0 {
+				if _, ok := e.whitelist[trimLow]; ok {
+					return layoutDecision{}
+				}
+			}
+		}
+
 		fullDec := e.scoreSingleLayout(s, model)
 		trimDec := e.scoreSingleLayout(trimStr, model)
 
 		// If full token maps to a known/core Russian word (e.g. "[kt," -> "хлеб", "k.,k." -> "люблю",
-		// "rhfcbde." -> "красивую") and trimmed does NOT, prefer full!
+		// "rhfcbde." -> "красивую") and trimmed does NOT, prefer full — unless trimStr itself
+		// looks like a plausible English word and the resulting Russian word is rare/non-core!
 		fullKnown := isKnownLayoutRussian(fullDec.converted, model)
 		trimKnown := isKnownLayoutRussian(trimDec.converted, model)
 		if fullDec.convert && fullKnown && (!trimKnown || fullDec.confidence > trimDec.confidence+0.08) {
+			if !hasInternalPunct && looksLikeEnglishOrBrand(trimLow) && englishBigramPlausibility(trimLow) >= 0.50 {
+				fullNorm := normalizeKey(fullDec.converted)
+				inUnigrams := false
+				if _, ok := commonRussianLayoutWords[fullNorm]; ok {
+					inUnigrams = true
+				} else if model != nil && model.words != nil {
+					if id, _, ok := model.words.lookup(fullNorm); ok && id != 0 {
+						inUnigrams = true
+					}
+				}
+				if !inUnigrams {
+					return layoutDecision{
+						ambiguous:         true,
+						trailingPunctOnly: true,
+						trimmedEnd:        len(s),
+						converted:         fullDec.converted,
+						confidence:        0.74,
+					}
+				}
+			}
 			fullDec.trimmedEnd = len(s)
+			fullDec.trailingPunctOnly = !hasInternalPunct
 			return fullDec
 		}
 		if trimDec.convert || trimDec.ambiguous {
@@ -162,19 +200,13 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool,
 				return layoutDecision{}
 			}
 			// Require internal QWERTY layout punctuation inside trimStr itself if full form is OOV
-			hasInternalPunct := false
-			for i := 0; i < len(trimStr); i++ {
-				if isQWERTYLayoutPunct(rune(trimStr[i])) {
-					hasInternalPunct = true
-					break
-				}
-			}
 			if !hasInternalPunct {
 				return layoutDecision{}
 			}
 		}
 		if fullDec.convert || fullDec.ambiguous {
 			fullDec.trimmedEnd = len(s)
+			fullDec.trailingPunctOnly = !hasInternalPunct
 			return fullDec
 		}
 		return layoutDecision{}
@@ -445,6 +477,14 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 		if ruKnown {
 			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.99}
 		}
+		// Defense-in-depth for truncated custom XML/HTML opening tags ("<mywidget")
+		// without breaking no-model QWERTY layout words like "<fyr" ("Банк", enBigram=0.0).
+		if raw[0] == '<' && len(raw) >= 4 {
+			body := strings.ToLower(strings.TrimRight(raw[1:], ".,;:"))
+			if looksLikeEnglishOrBrand(body) && englishBigramPlausibility(body) >= 0.50 {
+				return layoutDecision{}
+			}
+		}
 		if len(ruRunes) >= 3 && hasRussianVowel(ruRunes) && russianBigramPlausibility(ruRunes) >= 0.55 {
 			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.93}
 		}
@@ -463,6 +503,16 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 		// (e.g. "как", "мир", "так", "дом", "что"), never a rare abbreviation like "сек".
 		if len(lowASCII) == 3 && !isHighFreqLayoutRussian(ruNorm, model) {
 			return layoutDecision{ambiguous: true, converted: ru, confidence: 0.74}
+		}
+		// Guard standalone 4-letter vowelless Latin tech identifiers (e.g. "Fctl" -> obscure "Асед"):
+		// when a model is loaded, require the mapped 4-letter Russian word to appear in the frequency
+		// unigram table (or core layout words), not a freq=0 archaic/name valid_words collision.
+		if len(lowASCII) == 4 && enVowels == 0 && model != nil && model.words != nil {
+			if _, ok := commonRussianLayoutWords[ruNorm]; !ok {
+				if id, _, ok := model.words.lookup(ruNorm); !ok || id == 0 {
+					return layoutDecision{ambiguous: true, converted: ru, confidence: 0.74}
+				}
+			}
 		}
 		// If raw ASCII has zero English vowels (e.g. "ghbdtn", "vbh", "rfr", "ltlf", "crjkmrj", "nfr")
 		// or fails English phonotactics -> rock-solid EN->RU!
@@ -488,7 +538,13 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 	// Case 2: Converted Russian is NOT in dictionary (e.g., no model loaded yet or inflected/typo Russian word)
 	// Require VERY strong evidence (len >= 4) so standalone 3-letter Latin acronyms ("gtx", "rtx", "ssd")
 	// are NEVER turned into OOV Cyrillic!
+	// When a full dictionary model IS loaded, standalone 4-letter vowelless Latin tokens ("nbsp", "Tctl",
+	// "Ctrl", "Nvme", "Grpc", "Xlsx") that do not map to any known Russian word are downgraded to
+	// ambiguous so they never corrupt technical abbreviations/HTML identifiers outside EN->RU context.
 	if !enPlausible && enVowels == 0 && len(ruRunes) >= 4 && hasRussianVowel(ruRunes) && ruBigramScore >= 0.60 {
+		if model != nil && len(ruRunes) == 4 {
+			return layoutDecision{ambiguous: true, converted: ru, confidence: 0.74}
+		}
 		return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.92}
 	}
 	// Longer word (>= 5 chars) with terrible English phonotactics & strong Russian bigrams
@@ -497,9 +553,12 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 		ruBigramScore >= 0.65 && enBigramScore < 0.35 {
 		return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.90}
 	}
-	// 4-char word with impossible English cluster & strong Russian bigrams (e.g. "ltlf", "rfhn")
+	// 4-char word with impossible English cluster & strong Russian bigrams (e.g. "ltlf", "rfhn" in no-model mode)
 	if len(lowASCII) == 4 && !enPlausible && hasRussianVowel(ruRunes) &&
 		ruBigramScore >= 0.70 && enBigramScore < 0.25 {
+		if model != nil {
+			return layoutDecision{ambiguous: true, converted: ru, confidence: 0.74}
+		}
 		return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.86}
 	}
 	// Context-assisted fallback for 3+ char words with good Russian bigrams when surrounded by strong EN->RU
@@ -875,6 +934,10 @@ var protectedLatinWords = makeWordSet(`
 	gpu rgb nfc gps sim lte vpn dns ssh ssl tls tcp udp sql csv tsv xml pdf png jpg svg mp3 mp4 zip tar
 	cli sdk ide orm jwt url uri seo ppc crm erp cms saas wasm json yaml html http https wifi linux macos
 	unix bash curl wget make brew yarn pnpm
+	nbsp mdash ndash laquo raquo quot hellip thinsp tctl ctrl nvme grpc smtp imap
+	xlsx docx pptx webp avif flac mpeg pcie sata hdmi bios uefi acpi gpio uart mqtt simd
+	llvm musl venv ruff mypy vite scss sass cors csrf oidc saml ldap rbac mtls quic icmp
+	vlan dhcp cidr fqdn dkim ddos
 	python golang rust java kotlin swift ruby perl scala dart react vue astro next nuxt node deno bun
 	docker nginx redis kafka mongo mysql postgres sqlite clickhouse github gitlab bitbucket jira figma
 	slack telegram whatsapp youtube tiktok twitch discord google yandex apple microsoft windows android

@@ -65,7 +65,7 @@
     }
   },
   "verified_4domain_eval_summary": {
-    "eval_version": "0.4.3",
+    "eval_version": "0.4.4",
     "rows_total": 617,
     "clean_rows": 566,
     "clean_words_total": 3251,
@@ -142,6 +142,15 @@
       }
     },
     "results": [
+      {
+        "model": "ruspell 0.4.4 (Safe, Go)",
+        "precision": 44.04,
+        "recall": 78.69,
+        "f1": 56.47,
+        "broken_rate_clean_pct": 1.72,
+        "news_clean_broken_pct": 0.0,
+        "layout_recall_pct": 96.4
+      },
       {
         "model": "ruspell 0.4.3 (Safe, Go)",
         "precision": 44.04,
