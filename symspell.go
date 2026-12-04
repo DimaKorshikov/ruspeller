@@ -517,6 +517,16 @@ func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opt
 		}
 	}
 
+	// Layer-2 validSet double-letter collapse for strictly verified Russian orthographic
+	// patterns (len >= 7), reusing the already-loaded 3M validSet without an extra persistent index:
+	// recovers typos such as "бешенно" -> "бешено", "расспродаже" -> "распродаже",
+	// "гусинный" -> "гусиный", "магичесское" -> "магическое", "ответственнен" -> "ответственен",
+	// while protecting valid OOV words, loanwords, names, vowel doubles, and legitimate -нн- forms
+	// ("каббала", "Йоханнесбург", "самоосознание", "троостит", "завуалированно", "десятинной").
+	if m.validSet != nil && qLen >= 7 {
+		m.collectValidSetDoubleCollapses(qRunes, prevCtx, nextCtx, useCtx, lambda, &cands)
+	}
+
 	if len(cands) == 0 {
 		return nil, 0, false
 	}
@@ -566,6 +576,137 @@ func (m *unigramModel) suggestTypoWithContext(word, prevCtx, nextCtx string, opt
 	}
 
 	return cands, math.Round(conf*100) / 100, tied
+}
+
+func isRussianAdjEnding(tail []rune) bool {
+	switch len(tail) {
+	case 1:
+		return tail[0] == 'а' || tail[0] == 'о' || tail[0] == 'ы'
+	case 2:
+		a, b := tail[0], tail[1]
+		return (a == 'ы' && (b == 'й' || b == 'е' || b == 'м' || b == 'х')) ||
+			(a == 'а' && b == 'я') ||
+			(a == 'о' && (b == 'е' || b == 'й' || b == 'м')) ||
+			(a == 'у' && b == 'ю')
+	case 3:
+		return (tail[0] == 'о' && tail[1] == 'г' && tail[2] == 'о') ||
+			(tail[0] == 'о' && tail[1] == 'м' && tail[2] == 'у') ||
+			(tail[0] == 'ы' && tail[1] == 'м' && tail[2] == 'и')
+	}
+	return false
+}
+
+// isOrthographicDoubleCollapse reports whether collapsing qRunes[i]==qRunes[i+1] matches a
+// strict, verified Russian orthographic double-consonant pattern supported by morphological
+// evidence in the loaded vocabulary (never firing on double vowels, loanword roots like
+// "каббала"/"Йоханнесбург"/"троостит", compound vowel seams like "самоосознание", or valid
+// Russian -нн- forms such as "завуалированно", "вдохновленно", "десятинной", "тисненный").
+func (m *unigramModel) isOrthographicDoubleCollapse(qRunes []rune, i int, buf *[70]rune) bool {
+	n := len(qRunes)
+	if n < 7 || n > 64 || i < 1 || i >= n-2 {
+		return false
+	}
+	r := qRunes[i]
+	if r != qRunes[i+1] || qRunes[i-1] == r {
+		return false
+	}
+	tail := qRunes[i+2:]
+	switch r {
+	case 'с':
+		// 1. Prefix расс- before a non-'с' Cyrillic consonant ("расспродаже", "расстаяла")
+		if i == 2 && n >= 8 &&
+			qRunes[0] == 'р' && qRunes[1] == 'а' &&
+			isRussianConsonant(qRunes[4]) && qRunes[4] != 'с' {
+			return true
+		}
+		// 2. Adjective suffix -чесск- ("магичесское" -> "магическое")
+		if i >= 4 && qRunes[i-2] == 'ч' && qRunes[i-1] == 'е' && qRunes[i+2] == 'к' {
+			return true
+		}
+		return false
+
+	case 'н':
+		prev := qRunes[i-1]
+		isAEIOY := prev == 'а' || prev == 'е' || prev == 'о' || prev == 'я'
+		// 3a. Morphologically impossible Russian masculine short ending -ннен
+		// ("ответственнен" -> "ответственен", "могущественнен" -> "могущественен")
+		if n >= 8 && i >= 4 && isAEIOY && len(tail) == 2 && tail[0] == 'е' && tail[1] == 'н' {
+			return true
+		}
+		// Quick morphological filter before any string conversion
+		isInAdj := prev == 'и' && isRussianAdjEnding(tail)
+		isShortOrAdv := i >= 3 && isAEIOY && len(tail) == 1 &&
+			(tail[0] == 'а' || tail[0] == 'о' || (tail[0] == 'ы' && n >= 8))
+		if !isInAdj && !isShortOrAdv {
+			return false
+		}
+		// Dual morphological evidence via loaded vocab (zero persistent RAM):
+		//  - Counter-evidence: if a valid full adjective stemNN+"ый"/"ий" exists, never collapse
+		//    (protects "завуалированно", "вдохновленно", "вымученно", "выделанно", "десятинной").
+		k := copy(buf[:], qRunes[:i+2])
+		buf[k] = 'ы'
+		buf[k+1] = 'й'
+		if m.isValid(string(buf[:k+2])) {
+			return false
+		}
+		buf[k] = 'и'
+		buf[k+1] = 'й'
+		if m.isValid(string(buf[:k+2])) {
+			return false
+		}
+		//  - Positive evidence: base single-'н' adjective stemN+"ый" MUST exist in vocab
+		//    (allows "гусинный"/"ослинная"/"бешенно", rejects -ина nouns "тахинной"/"пашинной"
+		//    and proper names "Арианна"/"Арденны"/"Йоханнесбург").
+		k = copy(buf[:], qRunes[:i+1])
+		buf[k] = 'ы'
+		buf[k+1] = 'й'
+		return m.isValid(string(buf[:k+2]))
+
+	default:
+		return false
+	}
+}
+
+func (m *unigramModel) collectValidSetDoubleCollapses(qRunes []rune, prevCtx, nextCtx string, useCtx bool, lambda float64, cands *[]Candidate) {
+	n := len(qRunes)
+	if n < 7 || n > 64 {
+		return
+	}
+	// If SymSpell already found a top-65k candidate with cost <= costDoubleLetter, keep it.
+	for _, c := range *cands {
+		if c.Cost <= costDoubleLetter {
+			return
+		}
+	}
+	var buf [70]rune
+	for i := 1; i < n-2; i++ {
+		if !m.isOrthographicDoubleCollapse(qRunes, i, &buf) {
+			continue
+		}
+		k := copy(buf[:], qRunes[:i+1])
+		k += copy(buf[k:], qRunes[i+2:])
+		cand := string(buf[:k])
+		if m.words != nil {
+			if id, _, ok := m.words.lookup(cand); ok && id != 0 {
+				continue
+			}
+		}
+		if !m.validSet.contains(cand) {
+			continue
+		}
+		const validFloorFreq = uint32(2)
+		var ctxBonus float64
+		if useCtx {
+			ctxBonus = m.bigramContextBonus(prevCtx, cand, nextCtx, validFloorFreq)
+		}
+		score := math.Log10(float64(validFloorFreq)+1.0) - lambda*costDoubleLetter + ctxBonus
+		*cands = append(*cands, Candidate{
+			Word:  cand,
+			Cost:  costDoubleLetter,
+			Score: math.Round(score*1000) / 1000,
+			Freq:  validFloorFreq,
+		})
+	}
 }
 
 func hasTripleRun(rs []rune) bool {

@@ -144,6 +144,33 @@ async function boot(wasmFile) {
     throw new Error(`WASM in_vocab mismatch: ok=${JSON.stringify(ivOk)} oov=${JSON.stringify(ivOov)}`);
   }
 
+  // v0.4.5 feedback fixes & lexicon sync in WASM core
+  for (const [src, want] of [
+    ["проволка стальная", "проволока стальная"],
+    ["скороводка антипригарная", "сковородка антипригарная"],
+    ["пух утинный", "пух утиный"],
+    ["бешенно стучит", "бешено стучит"],
+    ["купить на расспродаже", "купить на распродаже"],
+    ["бируша для сна", "беруши для сна"],
+    ["киссон для скважины", "кессон для скважины"],
+    ["Иудейская каббала", "Иудейская каббала"],
+    ["Йоханнесбург", "Йоханнесбург"],
+    ["самоосознание", "самоосознание"],
+    ["троостит", "троостит"],
+    ["ноэль", "ноэль"],
+  ]) {
+    const r = JSON.parse(globalThis.ruspellCall("fix", src));
+    if (!r.ok || r.data !== want) {
+      throw new Error(`WASM v0.4.5 fix(${src}) = ${JSON.stringify(r)}, want ${want}`);
+    }
+  }
+  for (const w of ["впн", "ноэль", "беруши"]) {
+    const iv = JSON.parse(globalThis.ruspellCall("in_vocab", w));
+    if (!iv.ok || iv.data !== true) {
+      throw new Error(`WASM v0.4.5 in_vocab(${w}) failed: ${JSON.stringify(iv)}`);
+    }
+  }
+
   // P1 #1 regression: JSON-like text strings MUST be processed verbatim, never treated as options JSON!
   for (const literal of ["{}", '{"id":1}', '{"text":"купитьтелефон"}']) {
     const rf = JSON.parse(globalThis.ruspellCall("fix", literal));

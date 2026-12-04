@@ -10,11 +10,14 @@ const (
 	costExact               = 0.0
 	costYoFold              = 0.15 // е <-> ё
 	costDoubleLetter        = 0.50 // нн <-> н, лл <-> л, сс <-> с ("програма", "караввай")
+	costPleophonicVowel     = 0.48 // omitted echo vowel in Russian pleophony о[л/р]о, е[л/р]е ("проволка" -> "проволока", "хоршо" -> "хорошо")
+	costSibilantPluralEnd   = 0.45 // final -ша/-жа/-ча/-ща -> -ши/-жи/-чи/-щи pluralia tantum back-formation ("беруша"/"бируша" -> "беруши")
 	costSoftHardSign        = 0.55 // omitted/extra ь or ъ ("молодеж" -> "молодежь", "обявление")
 	costTransposition       = 0.55 // adjacent swap ("првиет" <-> "привет")
 	costPhoneticSub         = 0.55 // Russian phonetic/orthographic confusion (о/а, е/и, д/т, б/п, ...)
 	costKeyboardSub         = 0.60 // adjacent ЙЦУКЕН key miss ("прмвет", "телеыон")
 	costMidVowelSub         = 0.75 // secondary vowel confusion (о/е after sibilants: "хороше" -> "хорошо")
+	costSkip1Metathesis     = 0.85 // non-adjacent 1-skip swap X Y Z <-> Z Y X in long words ("скороводка" -> "сковородка")
 	costInsert              = 0.85 // omitted letter insertion ("телфон" -> "телефон", "велоспед" -> "велосипед")
 	costDelete              = 0.95 // extra letter deletion inside word
 	costFirstLetterDel      = 1.30 // deleting non-doubled first letter ("вобщем"->"общем", "всмысле"->"смысле")
@@ -86,6 +89,37 @@ func isRussianPhoneticPair(a, b rune) bool {
 		return b == 'ь'
 	}
 	return false
+}
+
+func isRussianSibilant(r rune) bool {
+	return r == 'ш' || r == 'ж' || r == 'ч' || r == 'щ'
+}
+
+func isRussianConsonant(r rune) bool {
+	return isCyrillicLetter(r) && !isRussianVowel(r) && r != 'ь' && r != 'ъ'
+}
+
+// isSkip1Metathesis reports whether equal-length words ra and rb (len >= 8) differ strictly
+// by swapping two distinct non-final runes separated by one matching rune (X Y Z <-> Z Y X,
+// e.g. "скороводка" <-> "сковородка", "дифеците" <-> "дефиците", "субедного" <-> "судебного").
+func isSkip1Metathesis(ra, rb []rune) bool {
+	n := len(ra)
+	if n != len(rb) || n < 8 {
+		return false
+	}
+	d1, d2 := -1, -1
+	for i := 0; i < n; i++ {
+		if ra[i] != rb[i] {
+			if d1 < 0 {
+				d1 = i
+			} else if d2 < 0 {
+				d2 = i
+			} else {
+				return false
+			}
+		}
+	}
+	return d1 >= 0 && d2 == d1+2 && d2 < n-1 && ra[d1] == rb[d2] && ra[d2] == rb[d1]
 }
 
 // substitutionCost returns the weighted cost of replacing rune a with rune b.
@@ -198,7 +232,11 @@ func WeightedEditCost(a, b string) float64 {
 
 		for j := 1; j <= nb; j++ {
 			subC := substitutionCost(ra[i-1], rb[j-1])
-			if i == 1 && j == 1 && subC >= costGenericSub {
+			if i == na && j == nb && na == nb && na >= 6 &&
+				ra[i-1] == 'а' && rb[j-1] == 'и' &&
+				ra[i-2] == rb[j-2] && isRussianSibilant(ra[i-2]) {
+				subC = costSibilantPluralEnd
+			} else if i == 1 && j == 1 && subC >= costGenericSub {
 				subC += costFirstLetterBias
 			}
 
@@ -220,6 +258,12 @@ func WeightedEditCost(a, b string) float64 {
 				insC = costDoubleLetter
 			} else if rb[j-1] == 'ь' || rb[j-1] == 'ъ' || (rb[j-1] == 'й' && j >= 2 && rb[j-2] == 'и') {
 				insC = costSoftHardSign
+			} else if na >= 5 && j >= 3 && j < nb &&
+				(rb[j-1] == 'о' || rb[j-1] == 'е') &&
+				rb[j-3] == rb[j-1] &&
+				(rb[j-2] == 'л' || rb[j-2] == 'р') &&
+				isRussianConsonant(rb[j]) {
+				insC = costPleophonicVowel
 			}
 
 			best := prev[j-1] + subC
@@ -240,7 +284,11 @@ func WeightedEditCost(a, b string) float64 {
 		prev2, prev, cur = prev, cur, prev2
 	}
 
-	return math.Round(prev[nb]*1000) / 1000
+	res := math.Round(prev[nb]*1000) / 1000
+	if res > costSkip1Metathesis && isSkip1Metathesis(ra, rb) {
+		return costSkip1Metathesis
+	}
+	return res
 }
 
 // rawEditDistanceLE2 quickly checks if standard OSA Damerau-Levenshtein distance

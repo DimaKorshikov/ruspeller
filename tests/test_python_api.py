@@ -703,6 +703,7 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
             )
             self.assertEqual(self.sp.fix("[Файл](отчот.pdf)", profile=prof), "[Файл](отчот.pdf)")
             self.assertEqual(self.sp.fix("[Файл](отчот/)", profile=prof), "[Файл](отчот/)")
+            self.assertEqual(self.sp.fix("[Файл](отчот#)", profile=prof), "[Файл](отчот#)")
             self.assertEqual(self.sp.fix("[Файл](отчот.pdf#)", profile=prof), "[Файл](отчот.pdf#)")
             self.assertEqual(self.sp.fix("[Файл](отчот.pdf?)", profile=prof), "[Файл](отчот.pdf?)")
             self.assertEqual(self.sp.fix("[слово](могозин?)", profile=prof), "[слово](магазин?)")
@@ -770,6 +771,66 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
             self.assertEqual(no_model.fix('<a id="ghbdtn">vbh</a>'), '<a id="ghbdtn">мир</a>')
         for w in ("небыстро", "ревью", "код-ревью", "секонде", "моро", "даркстор", "вентзазор", "предзаполнен"):
             self.assertTrue(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == True")
+
+    def test_v045_feedback_error_model_and_lexicon(self) -> None:
+        cases = [
+            ("проволка стальная", "проволока стальная"),
+            ("стальная проволка", "стальная проволока"),
+            ("купить проволку", "купить проволоку"),
+            ("скороводка антипригарная", "сковородка антипригарная"),
+            ("сковордка антипригарная", "сковородка антипригарная"),
+            ("катридж для принтера", "картридж для принтера"),
+            ("катриджи для принтера", "картриджи для принтера"),
+            ("пух утинный", "пух утиный"),
+            ("утинный пух", "утиный пух"),
+            ("бируша для сна", "беруши для сна"),
+            ("беруша для сна", "беруши для сна"),
+            ("киссон для скважины", "кессон для скважины"),
+            ("купить на расспродаже", "купить на распродаже"),
+            ("бешенно стучит", "бешено стучит"),
+            ("он ответственнен", "он ответственен"),
+            ("он могущественнен", "он могущественен"),
+            ("в дифеците", "в дефиците"),
+        ]
+        for prof in ("safe", "balanced"):
+            for src, want in cases:
+                self.assertEqual(
+                    self.sp.fix(src, profile=prof),
+                    want,
+                    f"profile={prof} fix({src!r}) != {want!r}",
+                )
+            for keep in (
+                "Иудейская каббала",
+                "Йоханнесбург",
+                "Мы проехали через Арденны.",
+                "штат Теннесси",
+                "Арианна",
+                "самоосознание",
+                "троостит",
+                "говорил завуалированно",
+                "у десятинной церкви",
+                "вкус тахинной халвы",
+                "ноэль",
+                "штоллен",
+                "гаррет",
+                "кауффман",
+                "блютуз колонка",
+                "блютус колонка",
+                "челлендж",
+                "челендж",
+                "глутамин",
+                "глютамин",
+                "декстрон",
+                "дикстрон",
+            ):
+                self.assertEqual(self.sp.fix(keep, profile=prof), keep, f"profile={prof} broke {keep!r}")
+                self.assertFalse(self.sp.check(keep, profile=prof).changed, f"profile={prof} check.changed for {keep!r}")
+        for keep_safe in ("карта голд", "улица чайкина", "штат Теннеси", "беретта", "ссорное дело", "палетт"):
+            self.assertEqual(self.sp.fix(keep_safe, profile="safe"), keep_safe, f"safe broke {keep_safe!r}")
+        for w in ("впн", "усб", "пвз", "гкл", "гвл", "чпу", "шим", "ттх", "превью", "ноэль", "беруши", "кессон"):
+            self.assertTrue(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == True")
+        for bad in ("проволка", "скороводка", "катридж", "утинный", "бируша", "бируши", "киссон"):
+            self.assertFalse(self.sp.in_vocab(bad), f"expected in_vocab({bad!r}) == False")
 
 
 if __name__ == "__main__":

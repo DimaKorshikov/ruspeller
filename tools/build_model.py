@@ -93,6 +93,13 @@ MUST_NOT_BE_VALID = (
     "ничо",
     "канешна",
     "паетки",
+    "проволка",
+    "скороводка",
+    "катридж",
+    "утинный",
+    "бируша",
+    "бируши",
+    "киссон",
 )
 
 # 2) Valid classical, technical, and 2018-2026 modern Russian forms that MUST be known.
@@ -199,6 +206,15 @@ BUILTIN_CLEAN_TECH_WORDS: dict[str, int] = {
     "материнкой": 100, "материнок": 100,
     "стик": 180, "стика": 120, "стики": 180, "стиков": 150, "стиком": 100, "стиками": 100, "стиках": 80,
     "бады": 180, "бадов": 150, "бадами": 100, "бадах": 80,
+    # Everyday household, kitchen, office & engineering Russian wordforms under-represented in news media
+    "сковородка": 300, "сковородки": 300, "сковородку": 250, "сковородке": 200, "сковородкой": 200, "сковородок": 200,
+    "картридж": 350, "картриджи": 300, "картриджа": 250, "картриджей": 250, "картриджем": 200,
+    "картридже": 200, "картриджу": 150, "картриджам": 150, "картриджами": 150, "картриджах": 150,
+    "утиный": 250, "утиная": 200, "утиное": 200, "утиные": 200, "утиного": 150, "утиной": 150,
+    "утиных": 150, "утиным": 150, "утиными": 150, "утином": 150, "утиную": 150,
+    "беруши": 300, "берушей": 200, "берушам": 120, "берушами": 150, "берушах": 120,
+    "кессон": 250, "кессоны": 200, "кессона": 180, "кессонов": 180, "кессоном": 150,
+    "кессоне": 150, "кессону": 120, "кессонами": 120, "кессонах": 120,
 }
 
 # Standard Russian abbreviations, units, currency, short everyday nouns, acronyms, and
@@ -277,6 +293,8 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "секонд-хенд", "секонд-хенда", "секонд-хенду", "секонд-хендом", "секонд-хенде",
     "секонд-хенды", "секонд-хендов", "секонд-хендам", "секонд-хендами", "секонд-хендах",
     "моро",
+    "ноэль",
+    "арденны",
     "вк", "тг", "ютуб", "рутуб", "телега", "телеграм", "ватсап", "вайбер", "гугл", "яндекс",
     "авито", "сбер", "сбербанк", "втб", "тинькофф", "тбанк", "альфабанк", "вайлдберриз",
     "айфон", "айпад", "макбук", "андроид", "виндовс", "линукс", "гитхаб", "докер", "питон",
@@ -563,7 +581,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
-    parser.add_argument("--modern-words-version", default="2026.12.4", help="Provenance version tag for rulemma modern Russian lexicon")
+    parser.add_argument("--modern-words-version", default="2026.12.6", help="Provenance version tag for rulemma modern Russian lexicon")
     parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")
