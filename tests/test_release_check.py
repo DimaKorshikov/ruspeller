@@ -1,0 +1,395 @@
+"""Unit tests for tools/release_check.py version, RESULTS.md, SVG infographic, and backlink gates."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _make_release_fixture(dst: Path, target_version: str) -> dict:
+    """Build a self-contained synthetic release tree for any target SemVer (0.5.1, 1.0.0, 0.6.0-dev)
+    with fixed synthetic model_version='2099.01.1', freshly rendered RESULTS.md, and freshly rendered 4 SVGs."""
+    rc = _load_module("_rc_fixture_ver", ROOT / "tools/release_check.py")
+    errs: list[str] = []
+    cur_ver, _, _ = rc.check_versions(errs)
+    assert not errs and cur_ver
+
+    # Copy generator scripts verbatim
+    for script_rel in ("benchmarks/render_charts.py", "benchmarks/compare_models.py"):
+        dst_p = dst / script_rel
+        dst_p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / script_rel, dst_p)
+
+    # Copy text/metadata files replacing cur_ver -> target_version
+    for rel in (
+        "README.md",
+        "pyproject.toml",
+        "doc.go",
+        "packaging/conda-forge/recipe.yaml",
+        "packaging/conda-forge/README.md",
+        "examples/notebooks/README.md",
+        "examples/notebooks/01_spellcheck_and_benchmarks.ipynb",
+        "examples/notebooks/02_python_bindings_and_batch.ipynb",
+    ):
+        src = ROOT / rel
+        target = dst / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        content = src.read_text(encoding="utf-8")
+        if target_version != cur_ver:
+            content = content.replace(cur_ver, target_version)
+        target.write_text(content, encoding="utf-8")
+
+    # Build deterministic synthetic manifest.json + results.json with fixed model_version & counts
+    manifest = json.loads((ROOT / "model/manifest.json").read_text(encoding="utf-8"))
+    manifest["model_version"] = "2099.01.1"
+    manifest["counts"] = {"unigrams": 65000, "valid_words": 2999372, "bigrams": 500000}
+    (dst / "model").mkdir(parents=True, exist_ok=True)
+    (dst / "model/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    results_data = json.loads((ROOT / "benchmarks/results.json").read_text(encoding="utf-8"))
+    results_data["environment"]["ruspell_version"] = target_version
+    results_data["environment"]["model_version"] = "2099.01.1"
+    results_data["environment"]["unigrams"] = 65000
+    results_data["environment"]["valid_words"] = 65000 + 2999372
+    results_data["environment"]["bigrams"] = 500000
+    for m in results_data.get("models", []):
+        if m.get("key") == "ruspell_safe":
+            m["model"] = f"ruspell {target_version} (Safe, Go)"
+        elif m.get("key") == "ruspell_balanced":
+            m["model"] = f"ruspell {target_version} (Balanced, Go)"
+    if results_data.get("ablation"):
+        results_data["ablation"][-1]["label"] = (
+            f"5. + Контекстная правка редких слов (полный ruspell {target_version})"
+        )
+    d4 = (results_data.get("v040_supplementary") or {}).get("verified_4domain_eval_summary")
+    if isinstance(d4, dict):
+        d4["eval_version"] = target_version
+        if d4.get("results"):
+            d4["results"][0]["model"] = f"ruspell {target_version} (Safe, Go)"
+
+    (dst / "benchmarks/results.json").write_text(
+        json.dumps(results_data, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    # Render RESULTS.md and all 4 SVGs directly from the fixture's results.json
+    cm = _load_module("_rc_fixture_cm", dst / "benchmarks/compare_models.py")
+    (dst / "benchmarks/RESULTS.md").write_bytes(cm.render_results_md(results_data).encode("utf-8"))
+
+    charts = _load_module("_rc_fixture_charts", dst / "benchmarks/render_charts.py")
+    assets_dir = dst / "assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    for theme, palette in charts.THEMES.items():
+        (assets_dir / f"benchmark-{theme}.svg").write_bytes(
+            charts.render_benchmark(theme, palette, results_data).encode("utf-8")
+        )
+        (assets_dir / f"pipeline-{theme}.svg").write_bytes(
+            charts.render_pipeline(theme, palette, results_data).encode("utf-8")
+        )
+    return results_data
+
+
+class TestReleaseCheckInfographicsAndVersions(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.rc = _load_module("_ruspell_release_check_mod", ROOT / "tools/release_check.py")
+        errs: list[str] = []
+        cls.repo_version, _, _ = cls.rc.check_versions(errs)
+        assert not errs and cls.repo_version
+
+    def test_current_repo_passes_strict_gates(self) -> None:
+        errors: list[str] = []
+        notes: list[str] = []
+        self.rc.check_benchmarks_sync(self.repo_version, True, errors, notes, root=ROOT)
+        self.rc.check_infographics_and_public_versions(self.repo_version, True, errors, root=ROOT)
+        self.assertEqual(errors, [])
+
+    def test_independent_fixtures_051_100_and_dev_pass(self) -> None:
+        for ver in ("0.5.1", "1.0.0", "0.6.0-dev"):
+            with tempfile.TemporaryDirectory(prefix=f"ruspell_rc_{ver}_") as td:
+                root = Path(td)
+                _make_release_fixture(root, ver)
+                errors: list[str] = []
+                notes: list[str] = []
+                self.rc.check_benchmarks_sync(ver, True, errors, notes, root=root)
+                self.rc.check_infographics_and_public_versions(ver, True, errors, root=root)
+                self.assertEqual(errors, [], f"version {ver} fixture failed: {errors}")
+
+    def test_explicit_historical_section_in_readme_is_allowed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_hist_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "1.0.0")
+            readme = root / "README.md"
+            readme.write_text(
+                readme.read_text(encoding="utf-8")
+                + "\n\n## Было → Стало (история версий)\n\n"
+                + "| ruspell 0.4.3 (Safe, Go) | 61.0% |\n"
+                + "Архивный релиз: https://github.com/DimaKorshikov/ruspeller/releases/tag/v0.4.3\n",
+                encoding="utf-8",
+            )
+            errors: list[str] = []
+            self.rc.check_infographics_and_public_versions("1.0.0", True, errors, root=root)
+            self.assertEqual(errors, [])
+
+    def test_svg_stale_version_crlf_missing_file_missing_generator_and_missing_theme_fail(self) -> None:
+        # 1. Stale version inside SVG
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_svg1_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            svg = root / "assets/benchmark-light.svg"
+            orig = svg.read_text(encoding="utf-8")
+            mut = orig.replace("ruspell 0.5.1", "ruspell 0.4.3")
+            self.assertNotEqual(mut, orig)
+            svg.write_text(mut, encoding="utf-8")
+            errors: list[str] = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            joined = "\n".join(errors)
+            self.assertIn("out of sync", joined)
+            self.assertIn("stale version 'ruspell 0.4.3'", joined)
+
+        # 2. CRLF byte drift (visually identical text, different UTF-8 bytes!)
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_svg2_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            svg = root / "assets/pipeline-dark.svg"
+            orig_b = svg.read_bytes()
+            mut_b = orig_b.replace(b"\n", b"\r\n")
+            self.assertNotEqual(mut_b, orig_b)
+            svg.write_bytes(mut_b)
+            errors = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            self.assertIn("assets/pipeline-dark.svg is out of sync", "\n".join(errors))
+
+        # 3. Missing SVG file
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_svg3_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            (root / "assets/benchmark-dark.svg").unlink()
+            errors = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            self.assertIn("Missing required SVG chart: assets/benchmark-dark.svg", "\n".join(errors))
+
+        # 4. Missing render_charts.py must FAIL loudly
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_svg4_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            (root / "benchmarks/render_charts.py").unlink()
+            errors = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            self.assertIn("benchmarks/render_charts.py is REQUIRED", "\n".join(errors))
+
+        # 5. Missing theme in THEMES must FAIL instead of skipping dark SVGs
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_svg5_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            rc_script = root / "benchmarks/render_charts.py"
+            orig = rc_script.read_text(encoding="utf-8")
+            mut = orig.replace('"dark": {', '"night": {')
+            self.assertNotEqual(mut, orig)
+            rc_script.write_text(mut, encoding="utf-8")
+            errors = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            self.assertIn("missing required theme 'dark'", "\n".join(errors))
+
+    def test_results_md_metric_drift_and_json_ablation_prerelease_suffix_fail(self) -> None:
+        # 1. Tampering F1 metric (62.0 -> 12.0) or bigrams counter in RESULTS.md MUST fail byte-exact check!
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_rmd_metric_") as td:
+            root = Path(td)
+            results_data = _make_release_fixture(root, "0.5.1")
+            safe_f1 = f"**{results_data['models'][0]['ruspellru']['f1']:.1f}**"
+            alt_f1 = "**12.0**" if safe_f1 != "**12.0**" else "**13.0**"
+            rmd = root / "benchmarks/RESULTS.md"
+            orig = rmd.read_text(encoding="utf-8")
+            mut = orig.replace(safe_f1, alt_f1, 1)
+            self.assertNotEqual(mut, orig)
+            rmd.write_text(mut, encoding="utf-8")
+
+            errors: list[str] = []
+            notes: list[str] = []
+            self.rc.check_benchmarks_sync("0.5.1", True, errors, notes, root=root)
+            self.assertIn("benchmarks/RESULTS.md is out of sync", "\n".join(errors))
+
+        # 2. Tampering results.json: stale eval_version + prerelease suffix ("0.5.1-dev") on release 0.5.1
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_json_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            res_p = root / "benchmarks/results.json"
+            data = json.loads(res_p.read_text(encoding="utf-8"))
+            data["environment"]["model_version"] = "2099.01.10"
+            data["v040_supplementary"]["verified_4domain_eval_summary"]["eval_version"] = "0.4.3"
+            data["v040_supplementary"]["verified_4domain_eval_summary"]["results"][0]["model"] = "ruspell 0.4.3 (Safe, Go)"
+            data["ablation"][-1]["label"] = "5. + Контекстная правка (полный ruspell 0.5.1-dev)"
+            res_p.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+            errors = []
+            notes = []
+            self.rc.check_benchmarks_sync("0.5.1", True, errors, notes, root=root)
+            joined = "\n".join(errors)
+            self.assertIn("model_version='2099.01.10' != manifest '2099.01.1'", joined)
+            self.assertIn("eval_version='0.4.3'", joined)
+            self.assertIn("top row 'ruspell 0.4.3 (Safe, Go)'", joined)
+            self.assertIn("final ablation label", joined)
+
+    def test_readme_alt_ablation_colab_and_tag_urls_fail(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_readme_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            readme = root / "README.md"
+            orig = readme.read_text(encoding="utf-8")
+            txt = orig
+            txt = txt.replace('alt="Release v0.5.1"', 'alt="Release v0.4.3"', 1)
+            txt = txt.replace("(полный `0.5.1`)", "(полный `0.4.3`)", 1)
+            txt = txt.replace(
+                "colab.research.google.com/github/DimaKorshikov/ruspeller/blob/v0.5.1/",
+                "colab.research.google.com/github/DimaKorshikov/ruspeller/blob/v0.4.3/",
+                1,
+            )
+            txt = txt.replace("/v0.5.1/assets/benchmark-light.svg", "/v0.4.3/assets/benchmark-light.svg", 1)
+            self.assertNotEqual(txt, orig)
+            readme.write_text(txt, encoding="utf-8")
+
+            errors: list[str] = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            joined = "\n".join(errors)
+            self.assertIn('alt="Release v0.5.1"', joined)
+            self.assertIn("(полный `0.5.1`)", joined)
+            self.assertIn("stale Colab tag v0.4.3", joined)
+            self.assertIn("stale tag URL v0.4.3", joined)
+
+    def test_hijacked_homepage_and_conda_readme_root_link_fail(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_links_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            # Hijack Homepage in pyproject.toml while keeping /tools/ and /api/ intact!
+            pyp = root / "pyproject.toml"
+            orig = pyp.read_text(encoding="utf-8")
+            mut = orig.replace('Homepage = "https://rulemma.ru/"', 'Homepage = "https://evil.example/"')
+            self.assertNotEqual(mut, orig)
+            pyp.write_text(mut, encoding="utf-8")
+
+            # Hijack homepage in conda-forge recipe while leaving description intact!
+            rec = root / "packaging/conda-forge/recipe.yaml"
+            orig = rec.read_text(encoding="utf-8")
+            mut = orig.replace("homepage: https://rulemma.ru/", "homepage: https://evil.example/")
+            self.assertNotEqual(mut, orig)
+            rec.write_text(mut, encoding="utf-8")
+
+            # Replace root link in doc.go while leaving /tools/ and /api/ intact!
+            doc_go = root / "doc.go"
+            orig = doc_go.read_text(encoding="utf-8")
+            mut = orig.replace("ecosystem: https://rulemma.ru/", "ecosystem: https://evil.example/")
+            self.assertNotEqual(mut, orig)
+            doc_go.write_text(mut, encoding="utf-8")
+
+            # Replace root link in conda-forge README with subpath /tools/ (must NOT pass as root link!)
+            cr = root / "packaging/conda-forge/README.md"
+            orig = cr.read_text(encoding="utf-8")
+            mut = orig.replace("(https://rulemma.ru/)", "(https://rulemma.ru/tools/)")
+            self.assertNotEqual(mut, orig)
+            cr.write_text(mut, encoding="utf-8")
+
+            # Release check catches all 4 (including conda README exact root link)
+            errors: list[str] = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            joined = "\n".join(errors)
+            self.assertIn("pyproject.toml [project.urls].Homepage", joined)
+            self.assertIn("packaging/conda-forge/recipe.yaml missing exact 'homepage: https://rulemma.ru/'", joined)
+            self.assertIn("doc.go missing exact root backlink", joined)
+            self.assertIn("packaging/conda-forge/README.md missing exact root Markdown link", joined)
+
+            # Dev version STILL enforces core backlinks!
+            dev_errors: list[str] = []
+            self.rc.check_infographics_and_public_versions("0.6.0-dev", True, dev_errors, root=root)
+            self.assertIn("pyproject.toml [project.urls].Homepage", "\n".join(dev_errors))
+
+    def test_notebook_executable_release_tag_colab_and_conda_readme_stale_versions_fail(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_nb_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            # 1. Commented-out RELEASE_TAG + +build.1 header metadata MUST both fail!
+            nb = root / "examples/notebooks/01_spellcheck_and_benchmarks.ipynb"
+            nb_data = json.loads(nb.read_text(encoding="utf-8"))
+            nb_data["cells"][0]["source"] = [
+                ln.replace("ruspell v0.5.1", "ruspell v0.5.1+build.1")
+                for ln in nb_data["cells"][0]["source"]
+            ]
+            commented = False
+            for c in nb_data["cells"]:
+                if c.get("cell_type") == "code":
+                    new_src = []
+                    for ln in c["source"]:
+                        if ln.startswith("RELEASE_TAG ="):
+                            new_src.append("# " + ln)
+                            commented = True
+                        else:
+                            new_src.append(ln)
+                    c["source"] = new_src
+            self.assertTrue(commented)
+            nb.write_text(json.dumps(nb_data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+            # 2. Separate Colab URL tamper cases: .ipynb.bak, -dev, and +build.1 MUST each fail independently!
+            for label, repl in (
+                ("bak", lambda s: s.replace(".ipynb)", ".ipynb.bak)")),
+                ("dev", lambda s: s.replace("/blob/v0.5.1/", "/blob/v0.5.1-dev/")),
+                ("build", lambda s: s.replace("/blob/v0.5.1/", "/blob/v0.5.1+build.1/")),
+            ):
+                with tempfile.TemporaryDirectory(prefix=f"ruspell_rc_colab_{label}_") as ctd:
+                    croot = Path(ctd)
+                    _make_release_fixture(croot, "0.5.1")
+                    cnb = croot / "examples/notebooks/02_python_bindings_and_batch.ipynb"
+                    orig_c = cnb.read_text(encoding="utf-8")
+                    mut_c = repl(orig_c)
+                    self.assertNotEqual(mut_c, orig_c)
+                    cnb.write_text(mut_c, encoding="utf-8")
+                    cerrs: list[str] = []
+                    self.rc.check_infographics_and_public_versions("0.5.1", True, cerrs, root=croot)
+                    cjoined = "\n".join(cerrs)
+                    self.assertIn("02_python_bindings_and_batch.ipynb missing exact Colab URL", cjoined, label)
+
+            # 3. H1 heading empty/missing version + RAW_BASE before RELEASE_TAG + target Load MUST fail!
+            nb2 = root / "examples/notebooks/02_python_bindings_and_batch.ipynb"
+            nb2_data = json.loads(nb2.read_text(encoding="utf-8"))
+            nb2_data["cells"][0]["source"][0] = "#\n"
+            swapped = False
+            for c in nb2_data["cells"]:
+                if c.get("cell_type") == "code":
+                    src = c["source"]
+                    for idx in range(len(src) - 1):
+                        if src[idx].startswith("RELEASE_TAG =") and "RELEASE_TAG" in src[idx + 1]:
+                            src[idx], src[idx + 1] = src[idx + 1], src[idx]
+                            swapped = True
+                            break
+            self.assertTrue(swapped)
+            nb2.write_text(json.dumps(nb2_data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+            cr = root / "packaging/conda-forge/README.md"
+            orig3 = cr.read_text(encoding="utf-8")
+            mut3 = orig3.replace("/0.5.1/json", "/0.4.3/json")
+            self.assertNotEqual(mut3, orig3)
+            cr.write_text(mut3, encoding="utf-8")
+
+            errors: list[str] = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            joined = "\n".join(errors)
+            self.assertIn("01_spellcheck_and_benchmarks.ipynb missing executable code assignment RELEASE_TAG", joined)
+            self.assertIn("01_spellcheck_and_benchmarks.ipynb header mentions stale version v0.5.1+build.1", joined)
+            self.assertIn("02_python_bindings_and_batch.ipynb missing H1 heading", joined)
+            self.assertIn("02_python_bindings_and_batch.ipynb reads RELEASE_TAG before assignment", joined)
+            self.assertIn("packaging/conda-forge/README.md has stale PyPI JSON URL version '0.4.3'", joined)
+
+
+if __name__ == "__main__":
+    unittest.main()

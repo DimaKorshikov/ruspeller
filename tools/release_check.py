@@ -14,15 +14,23 @@ Zero external dependencies (Python stdlib only). Checks:
 from __future__ import annotations
 
 import argparse
+import ast
 import gzip
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
 
+try:
+    import tomllib  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - Python < 3.11 fallback
+    tomllib = None  # type: ignore[assignment]
+
 ROOT = Path(__file__).resolve().parents[1]
+SEMVER_TOKEN = r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
 
 
 def parse_semver(v: str) -> tuple[int, int, int, str]:
@@ -52,8 +60,8 @@ def count_tsv_entries(path: Path) -> int:
     return cnt
 
 
-def check_versions(errors: list[str]) -> tuple[str, int, int]:
-    version_go = (ROOT / "version.go").read_text(encoding="utf-8")
+def check_versions(errors: list[str], root: Path = ROOT) -> tuple[str, int, int]:
+    version_go = (root / "version.go").read_text(encoding="utf-8")
     m_ver = re.search(r'Version\s*=\s*"([^"]+)"', version_go)
     m_abi = re.search(r"ABIVersion\s*=\s*(\d+)", version_go)
     m_schema = re.search(r"ModelSchemaVersion\s*=\s*(\d+)", version_go)
@@ -69,7 +77,7 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
     except ValueError as exc:
         errors.append(f"version.go: {exc}")
 
-    pyproject_path = ROOT / "pyproject.toml"
+    pyproject_path = root / "pyproject.toml"
     if pyproject_path.exists():
         pyproject = pyproject_path.read_text(encoding="utf-8")
         m_pyp = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject)
@@ -77,7 +85,7 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
         if pyp_ver != go_ver:
             errors.append(f"Version mismatch: version.go={go_ver!r} != pyproject.toml={pyp_ver!r}")
 
-    py_init_path = ROOT / "python/ruspell/__init__.py"
+    py_init_path = root / "python/ruspell/__init__.py"
     if py_init_path.exists():
         py_init = py_init_path.read_text(encoding="utf-8")
         m_init = re.search(r'(?m)^__version__\s*=\s*"([^"]+)"', py_init)
@@ -85,7 +93,7 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
         if init_ver != go_ver:
             errors.append(f"Version mismatch: version.go={go_ver!r} != python/ruspell/__init__.py={init_ver!r}")
 
-    py_client_path = ROOT / "python/ruspell/client.py"
+    py_client_path = root / "python/ruspell/client.py"
     if py_client_path.exists():
         py_client = py_client_path.read_text(encoding="utf-8")
         m_cl = re.search(r'(?m)^PACKAGE_VERSION\s*=\s*"([^"]+)"', py_client)
@@ -93,7 +101,7 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
         if cl_ver != go_ver:
             errors.append(f"Version mismatch: version.go={go_ver!r} != python/ruspell/client.py={cl_ver!r}")
 
-    conda_recipe_path = ROOT / "packaging/conda-forge/recipe.yaml"
+    conda_recipe_path = root / "packaging/conda-forge/recipe.yaml"
     if conda_recipe_path.exists():
         recipe_txt = conda_recipe_path.read_text(encoding="utf-8")
         m_rec = re.search(r'(?m)^\s*version:\s*"([^"]+)"', recipe_txt)
@@ -101,7 +109,7 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
         if rec_ver != go_ver:
             errors.append(f"Version mismatch: version.go={go_ver!r} != packaging/conda-forge/recipe.yaml={rec_ver!r}")
 
-    c_hdr_path = ROOT / "capi/libruspell.h"
+    c_hdr_path = root / "capi/libruspell.h"
     if c_hdr_path.exists():
         c_hdr = c_hdr_path.read_text(encoding="utf-8")
         m_cabi = re.search(r"(?m)^#define\s+RUSPELL_ABI_VERSION\s+(\d+)", c_hdr)
@@ -109,7 +117,7 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
         if c_abi != go_abi:
             errors.append(f"ABI mismatch: version.go={go_abi} != capi/libruspell.h={c_abi}")
 
-    py_nat_path = ROOT / "python/ruspell/_native.py"
+    py_nat_path = root / "python/ruspell/_native.py"
     if py_nat_path.exists():
         py_nat = py_nat_path.read_text(encoding="utf-8")
         m_nabi = re.search(r"(?m)^EXPECTED_ABI_VERSION\s*=\s*(\d+)", py_nat)
@@ -117,15 +125,15 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
         if n_abi != go_abi:
             errors.append(f"ABI mismatch: version.go={go_abi} != python/ruspell/_native.py={n_abi}")
 
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
     if go_ver not in readme:
         errors.append(f"README.md does not mention current version {go_ver!r}")
 
     return go_ver, go_abi, go_schema
 
 
-def check_manifest(go_ver: str, go_schema: int, require_artifacts: bool, errors: list[str]) -> None:
-    manifest_path = ROOT / "model/manifest.json"
+def check_manifest(go_ver: str, go_schema: int, require_artifacts: bool, errors: list[str], root: Path = ROOT) -> None:
+    manifest_path = root / "model/manifest.json"
     if not manifest_path.exists():
         if require_artifacts:
             errors.append("model/manifest.json is REQUIRED for release / --strict mode")
@@ -175,7 +183,7 @@ def check_manifest(go_ver: str, go_schema: int, require_artifacts: bool, errors:
     # License completeness & frequency quantization checks for bundled model
     if require_artifacts:
         for lic_rel in ("THIRD_PARTY_LICENSES", "model/LICENSE"):
-            if not (ROOT / lic_rel).exists():
+            if not (root / lic_rel).exists():
                 errors.append(f"Missing required license/attribution file: {lic_rel}")
         prov = manifest.get("provenance") or {}
         file_lic = prov.get("file_licenses") or {}
@@ -243,9 +251,11 @@ def _verify_raw_metrics(label: str, ds: dict, errors: list[str]) -> tuple[float,
     return prec, rec, f1, broken
 
 
-def check_benchmarks_sync(version: str, require_artifacts: bool, errors: list[str], notes: list[str]) -> None:
-    res_path = ROOT / "benchmarks/results.json"
-    results_md = ROOT / "benchmarks/RESULTS.md"
+def check_benchmarks_sync(
+    version: str, require_artifacts: bool, errors: list[str], notes: list[str], root: Path = ROOT
+) -> None:
+    res_path = root / "benchmarks/results.json"
+    results_md = root / "benchmarks/RESULTS.md"
     if not res_path.exists():
         if require_artifacts:
             errors.append("benchmarks/results.json is REQUIRED for release / --strict mode")
@@ -266,10 +276,69 @@ def check_benchmarks_sync(version: str, require_artifacts: bool, errors: list[st
         return
 
     if version and not version.endswith("-dev"):
-        if version not in str(ru.get("model", "")):
+        if not str(ru.get("model", "")).startswith(f"ruspell {version} "):
             errors.append(
                 f"benchmarks/results.json model label {ru.get('model')!r} does not match version {version!r}"
             )
+        ru_bal = models.get("ruspell_balanced")
+        if ru_bal and not str(ru_bal.get("model", "")).startswith(f"ruspell {version} "):
+            errors.append(
+                f"benchmarks/results.json ruspell_balanced label {ru_bal.get('model')!r} does not match version {version!r}"
+            )
+        env_info = data.get("environment") or {}
+        if env_info.get("ruspell_version") != version:
+            errors.append(
+                f"benchmarks/results.json environment.ruspell_version={env_info.get('ruspell_version')!r} != {version!r}"
+            )
+        manifest_counts: dict[str, int] = {}
+        manifest_mver: str | None = None
+        manifest_path = root / "model/manifest.json"
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest_mver = manifest.get("model_version")
+                if manifest_mver and env_info.get("model_version") != manifest_mver:
+                    errors.append(
+                        f"benchmarks/results.json environment.model_version={env_info.get('model_version')!r} != manifest {manifest_mver!r}"
+                    )
+                manifest_counts = manifest.get("counts") or {}
+                if "unigrams" in manifest_counts and env_info.get("unigrams") != manifest_counts["unigrams"]:
+                    errors.append(
+                        f"benchmarks/results.json unigrams={env_info.get('unigrams')!r} != manifest {manifest_counts['unigrams']!r}"
+                    )
+                if "bigrams" in manifest_counts and env_info.get("bigrams") != manifest_counts["bigrams"]:
+                    errors.append(
+                        f"benchmarks/results.json bigrams={env_info.get('bigrams')!r} != manifest {manifest_counts['bigrams']!r}"
+                    )
+                if "unigrams" in manifest_counts and "valid_words" in manifest_counts:
+                    expected_total = int(manifest_counts["unigrams"]) + int(manifest_counts["valid_words"])
+                    if env_info.get("valid_words") != expected_total:
+                        errors.append(
+                            f"benchmarks/results.json valid_words={env_info.get('valid_words')!r} != manifest total {expected_total!r}"
+                        )
+            except Exception as exc:
+                errors.append(f"model/manifest.json cross-check error: {exc}")
+        ablation = data.get("ablation") or []
+        if ablation:
+            last_step = ablation[-1]
+            last_lbl = str(last_step.get("label", ""))
+            m_abl = re.search(rf"\bruspell\s+({SEMVER_TOKEN})", last_lbl)
+            if not m_abl or m_abl.group(1) != version:
+                errors.append(
+                    f"benchmarks/results.json final ablation label {last_lbl!r} does not match exact version {version!r}"
+                )
+        supp = data.get("v040_supplementary") or {}
+        d4 = supp.get("verified_4domain_eval_summary")
+        if isinstance(d4, dict):
+            if d4.get("eval_version") != version:
+                errors.append(
+                    f"benchmarks/results.json verified_4domain_eval_summary.eval_version={d4.get('eval_version')!r} != {version!r}"
+                )
+            d4_rows = d4.get("results") or []
+            if d4_rows and not str(d4_rows[0].get("model", "")).startswith(f"ruspell {version} "):
+                errors.append(
+                    f"benchmarks/results.json verified_4domain_eval_summary top row {d4_rows[0].get('model')!r} != ruspell {version}"
+                )
 
     ru_ds = ru.get("ruspellru")
     md_ds = ru.get("multidomain")
@@ -367,12 +436,342 @@ def check_benchmarks_sync(version: str, require_artifacts: bool, errors: list[st
             errors.append(f"v0.2+ throughput budget FAILED: {ru.get('words_per_sec')} < 30000 w/s")
 
     if results_md.exists() and version and not version.endswith("-dev"):
-        if version not in results_md.read_text(encoding="utf-8"):
-            errors.append(f"benchmarks/RESULTS.md does not mention version {version}")
+        # Canonical byte-for-byte check against benchmarks/compare_models.py render_results_md(data).
+        # Guarantees every F1/Precision/Recall/Broken Rate/RSS/speed/counter/heading in RESULTS.md
+        # matches the verified benchmarks/results.json with zero regex blind spots.
+        cm = _load_python_module(root / "benchmarks/compare_models.py", "_ruspell_compare_models_check")
+        if cm is None or getattr(cm, "render_results_md", None) is None:
+            errors.append("benchmarks/compare_models.py (with render_results_md) is REQUIRED to verify RESULTS.md")
+        else:
+            expected_md = cm.render_results_md(data).encode("utf-8")
+            actual_md = results_md.read_bytes()
+            if actual_md != expected_md:
+                errors.append(
+                    "benchmarks/RESULTS.md is out of sync with benchmarks/results.json (re-run benchmarks/compare_models.py)"
+                )
 
 
-def check_changelog(version: str, errors: list[str]) -> None:
-    cl = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+def _load_python_module(script: Path, mod_name: str):
+    if not script.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location(mod_name, script)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_HISTORY_HEADING_RE = re.compile(
+    r"(?:история|было\s*(?:→|->|>)\s*стало|динамика\s+версий|предыдущие\s+версии|changelog|архив\s+версий)",
+    re.IGNORECASE,
+)
+
+
+def _active_readme_text(readme: str) -> str:
+    """Return README content excluding explicitly labeled historical/retrospective sections."""
+    chunks: list[str] = []
+    skip_level: int | None = None
+    for line in readme.splitlines(keepends=True):
+        m = re.match(r"^(#{2,6})\s+(.+?)\s*$", line)
+        if m:
+            lvl = len(m.group(1))
+            title = m.group(2)
+            if _HISTORY_HEADING_RE.search(title):
+                skip_level = lvl
+                continue
+            if skip_level is not None and lvl <= skip_level:
+                skip_level = None
+        if skip_level is None:
+            chunks.append(line)
+    return "".join(chunks)
+
+
+def _check_pyproject_urls(pyproject_path: Path, errors: list[str]) -> None:
+    txt = pyproject_path.read_text(encoding="utf-8")
+    urls: dict[str, str] = {}
+    if tomllib is not None:
+        try:
+            urls = dict((tomllib.loads(txt).get("project") or {}).get("urls") or {})
+        except Exception as exc:
+            errors.append(f"pyproject.toml parse error: {exc}")
+            return
+    else:
+        in_urls = False
+        for line in txt.splitlines():
+            s = line.strip()
+            if s.startswith("["):
+                in_urls = s == "[project.urls]"
+                continue
+            if in_urls and "=" in s:
+                k, v = s.split("=", 1)
+                urls[k.strip().strip('"')] = v.strip().strip('"')
+    for key, expected in (
+        ("Homepage", "https://rulemma.ru/"),
+        ("Online Tools", "https://rulemma.ru/tools/"),
+        ("HTTP API", "https://rulemma.ru/api/"),
+    ):
+        if urls.get(key) != expected:
+            errors.append(f"pyproject.toml [project.urls].{key} = {urls.get(key)!r}, expected {expected!r}")
+
+
+def check_infographics_and_public_versions(
+    version: str, require_artifacts: bool, errors: list[str], root: Path = ROOT
+) -> None:
+    """Enforce that SVG charts, README (GitHub/PyPI), notebooks, and package metadata match current version
+    and keep exact mandatory rulemma.ru ecosystem backlinks."""
+    is_release = bool(version) and not version.endswith("-dev")
+
+    # 1. Verify exact mandatory rulemma.ru backlinks across all public entry points (always enforced)
+    readme_path = root / "README.md"
+    readme = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else ""
+    for href in (
+        'href="https://rulemma.ru/"',
+        'href="https://rulemma.ru/tools/"',
+        'href="https://rulemma.ru/api/"',
+    ):
+        if href not in readme:
+            errors.append(f"README.md missing mandatory ecosystem backlink {href!r}")
+
+    pyproject_path = root / "pyproject.toml"
+    if pyproject_path.is_file():
+        _check_pyproject_urls(pyproject_path, errors)
+
+    doc_go_path = root / "doc.go"
+    if doc_go_path.is_file():
+        doc_txt = doc_go_path.read_text(encoding="utf-8")
+        if not re.search(r"https://rulemma\.ru/(?![A-Za-z0-9_/-])", doc_txt):
+            errors.append("doc.go missing exact root backlink 'https://rulemma.ru/'")
+
+    recipe_path = root / "packaging/conda-forge/recipe.yaml"
+    if recipe_path.is_file():
+        rec_txt = recipe_path.read_text(encoding="utf-8")
+        if not re.search(r"(?m)^\s*homepage:\s*https://rulemma\.ru/\s*$", rec_txt):
+            errors.append("packaging/conda-forge/recipe.yaml missing exact 'homepage: https://rulemma.ru/'")
+
+    if not is_release:
+        return
+
+    # 2. Verify fixed set of 4 Light/Dark SVG charts against benchmarks/render_charts.py using exact UTF-8 bytes
+    res_path = root / "benchmarks/results.json"
+    if require_artifacts and res_path.is_file():
+        try:
+            results_data = json.loads(res_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"benchmarks/results.json unreadable for SVG check: {exc}")
+            results_data = None
+        rc = _load_python_module(root / "benchmarks/render_charts.py", "_ruspell_render_charts_check")
+        if rc is None:
+            errors.append("benchmarks/render_charts.py is REQUIRED to verify SVG infographics")
+        elif results_data is not None:
+            themes = getattr(rc, "THEMES", {})
+            for theme in ("light", "dark"):
+                if theme not in themes:
+                    errors.append(f"benchmarks/render_charts.py missing required theme {theme!r}")
+                    continue
+                palette = themes[theme]
+                for kind, fn_name in (("benchmark", "render_benchmark"), ("pipeline", "render_pipeline")):
+                    fn = getattr(rc, fn_name, None)
+                    svg_rel = f"assets/{kind}-{theme}.svg"
+                    svg_path = root / svg_rel
+                    if not svg_path.is_file():
+                        errors.append(f"Missing required SVG chart: {svg_rel}")
+                        continue
+                    if fn is None:
+                        errors.append(f"benchmarks/render_charts.py missing function {fn_name!r}")
+                        continue
+                    actual_bytes = svg_path.read_bytes()
+                    expected_svg = fn(theme, palette, results_data)
+                    if actual_bytes != expected_svg.encode("utf-8"):
+                        errors.append(
+                            f"{svg_rel} is out of sync with benchmarks/results.json (re-run `make charts`)"
+                        )
+                    actual_svg = actual_bytes.decode("utf-8", errors="replace")
+                    svg_vers = re.findall(rf"\bruspell\s+({SEMVER_TOKEN})", actual_svg)
+                    if kind == "benchmark" and version not in svg_vers:
+                        errors.append(f"{svg_rel} does not display current version 'ruspell {version}'")
+                    for found_v in svg_vers:
+                        if found_v != version:
+                            errors.append(
+                                f"{svg_rel} contains stale version 'ruspell {found_v}' (expected {version!r})"
+                            )
+
+    # 3. Verify active sections of README.md (GitHub + PyPI long description); explicit historical sections allowed
+    colab_re = re.compile(
+        rf"https://colab\.research\.google\.com/github/DimaKorshikov/ruspeller/blob/v({SEMVER_TOKEN})/"
+    )
+    if readme:
+        active_readme = _active_readme_text(readme)
+        if f"release-v{version}" not in active_readme:
+            errors.append(f"README.md missing release badge 'release-v{version}'")
+        if f'alt="Release v{version}"' not in active_readme:
+            errors.append(f"README.md missing release badge alt 'alt=\"Release v{version}\"'")
+        if f"| ruspell {version} |" not in active_readme:
+            errors.append(f"README.md missing active comparison table header '| ruspell {version} |'")
+        if f"| **ruspell {version} (Safe, Go)** |" not in active_readme:
+            errors.append(f"README.md missing active benchmark row '| **ruspell {version} (Safe, Go)** |'")
+        if f"| ruspell {version} (Balanced, Go) |" not in active_readme:
+            errors.append(f"README.md missing active benchmark row '| ruspell {version} (Balanced, Go) |'")
+        if f"(полный `{version}`)" not in active_readme:
+            errors.append(f"README.md ablation table missing '(полный `{version}`)'")
+        if f'alt="Бенчмарк ruspell {version} ' not in active_readme:
+            errors.append(f"README.md benchmark SVG alt text does not reference 'ruspell {version}'")
+
+        tag_url_re = re.compile(
+            r"https://(?:raw\.githubusercontent\.com/DimaKorshikov/ruspeller|"
+            rf"github\.com/DimaKorshikov/ruspeller/(?:blob|tree|releases/tag))/v({SEMVER_TOKEN})"
+        )
+        for m in tag_url_re.finditer(active_readme):
+            if m.group(1) != version:
+                errors.append(
+                    f"README.md has stale tag URL v{m.group(1)} ({m.group(0)!r}); expected v{version}"
+                )
+        for m in colab_re.finditer(active_readme):
+            if m.group(1) != version:
+                errors.append(
+                    f"README.md has stale Colab tag v{m.group(1)} ({m.group(0)!r}); expected v{version}"
+                )
+
+        stale_bench_row_re = re.compile(
+            rf"\|\s*\**ruspell\s+({SEMVER_TOKEN})\s+\((?:Safe|Balanced), Go\)\**\s*\|"
+        )
+        for m in stale_bench_row_re.finditer(active_readme):
+            if m.group(1) != version:
+                errors.append(
+                    f"README.md active benchmark table has stale version {m.group(1)!r} (expected {version!r})"
+                )
+
+        for m in re.finditer(rf"\(полный\s+`({SEMVER_TOKEN})`\)", active_readme):
+            if m.group(1) != version:
+                errors.append(
+                    f"README.md ablation row has stale version {m.group(1)!r} (expected {version!r})"
+                )
+
+        for m in re.finditer(rf'alt="[^"]*(?:ruspell\s+|Release\s+v)({SEMVER_TOKEN})', active_readme):
+            if m.group(1) != version:
+                errors.append(
+                    f"README.md image alt attribute has stale version {m.group(1)!r} (expected {version!r})"
+                )
+
+    # 4. Verify notebooks (Colab URLs, markdown header, AND AST-verified executable RELEASE_TAG) & packaging README
+    nb_dir = root / "examples/notebooks"
+    if nb_dir.is_dir():
+        nb_readme = nb_dir / "README.md"
+        if nb_readme.is_file():
+            nb_txt = nb_readme.read_text(encoding="utf-8")
+            nb_vers = re.findall(rf"\bruspell\s+v({SEMVER_TOKEN})", nb_txt)
+            if version not in nb_vers:
+                errors.append(f"examples/notebooks/README.md does not mention exact 'ruspell v{version}'")
+            for m in colab_re.finditer(nb_txt):
+                if m.group(1) != version:
+                    errors.append(
+                        f"examples/notebooks/README.md has stale Colab tag v{m.group(1)} (expected v{version})"
+                    )
+        full_colab_url_re = re.compile(r"https://colab\.research\.google\.com/github/[^\s)\"'\\]+")
+        for nb_file in sorted(nb_dir.glob("*.ipynb")):
+            nb_txt = nb_file.read_text(encoding="utf-8")
+            colab_urls = full_colab_url_re.findall(nb_txt)
+            expected_colab = (
+                f"https://colab.research.google.com/github/DimaKorshikov/ruspeller/"
+                f"blob/v{version}/examples/notebooks/{nb_file.name}"
+            )
+            if expected_colab not in colab_urls:
+                errors.append(f"examples/notebooks/{nb_file.name} missing exact Colab URL {expected_colab!r}")
+            for curl in colab_urls:
+                m_c = colab_re.match(curl)
+                if not m_c or m_c.group(1) != version:
+                    errors.append(
+                        f"examples/notebooks/{nb_file.name} has invalid/stale Colab URL {curl!r} (expected tag v{version})"
+                    )
+            try:
+                nb_json = json.loads(nb_txt)
+                cells = nb_json.get("cells") or []
+                if not cells or cells[0].get("cell_type") != "markdown":
+                    errors.append(f"examples/notebooks/{nb_file.name} missing leading markdown header cell")
+                else:
+                    head_md = "".join(cells[0].get("source") or [])
+                    h1_match = re.search(r"(?m)^#[ \t]+(.+)$", head_md)
+                    if not h1_match:
+                        errors.append(f"examples/notebooks/{nb_file.name} missing H1 heading in cell 0")
+                    else:
+                        h1_vers = re.findall(rf"\bruspell\s+v({SEMVER_TOKEN})", h1_match.group(1))
+                        if version not in h1_vers or any(v != version for v in h1_vers):
+                            errors.append(
+                                f"examples/notebooks/{nb_file.name} H1 heading must contain exact 'ruspell v{version}'"
+                            )
+                    for hv in re.findall(rf"\bruspell\s+v({SEMVER_TOKEN})", head_md):
+                        if hv != version:
+                            errors.append(
+                                f"examples/notebooks/{nb_file.name} header mentions stale version v{hv} (expected v{version})"
+                            )
+                found_release_tags: list[str] = []
+                release_tag_defined = False
+                for cell in cells:
+                    if cell.get("cell_type") != "code":
+                        continue
+                    raw_lines = cell.get("source") or []
+                    # Strip IPython shell/magic lines only for AST parsing of Python assignments
+                    py_src = "".join(
+                        "\n" if ln.lstrip().startswith(("!", "%")) else ln for ln in raw_lines
+                    )
+                    try:
+                        tree = ast.parse(py_src)
+                    except SyntaxError as exc:
+                        errors.append(f"examples/notebooks/{nb_file.name} code cell syntax error: {exc}")
+                        continue
+                    for node in tree.body:
+                        val_node = None
+                        is_rt_assign = False
+                        if isinstance(node, ast.Assign):
+                            if any(isinstance(t, ast.Name) and t.id == "RELEASE_TAG" for t in node.targets):
+                                is_rt_assign = True
+                                val_node = node.value
+                        elif isinstance(node, ast.AnnAssign):
+                            if isinstance(node.target, ast.Name) and node.target.id == "RELEASE_TAG":
+                                is_rt_assign = True
+                                val_node = node.value
+                        # Check any Load of RELEASE_TAG before it is assigned (walks entire node: Store target is ignored)
+                        if not release_tag_defined and any(
+                            isinstance(n, ast.Name) and n.id == "RELEASE_TAG" and isinstance(n.ctx, ast.Load)
+                            for n in ast.walk(node)
+                        ):
+                            errors.append(
+                                f"examples/notebooks/{nb_file.name} reads RELEASE_TAG before assignment"
+                            )
+                        if is_rt_assign:
+                            if isinstance(val_node, ast.Constant) and isinstance(val_node.value, str):
+                                raw_tag = val_node.value
+                                found_release_tags.append(raw_tag)
+                                release_tag_defined = True
+                                if raw_tag != f"v{version}":
+                                    errors.append(
+                                        f"examples/notebooks/{nb_file.name} executable RELEASE_TAG={raw_tag!r} != 'v{version}'"
+                                    )
+                            else:
+                                errors.append(
+                                    f"examples/notebooks/{nb_file.name} RELEASE_TAG must be a literal string 'v{version}'"
+                                )
+                if not found_release_tags:
+                    errors.append(
+                        f"examples/notebooks/{nb_file.name} missing executable code assignment RELEASE_TAG = 'v{version}'"
+                    )
+            except Exception as exc:
+                errors.append(f"examples/notebooks/{nb_file.name} JSON parse error: {exc}")
+
+    conda_readme = root / "packaging/conda-forge/README.md"
+    if conda_readme.is_file():
+        cr_txt = conda_readme.read_text(encoding="utf-8")
+        if not re.search(r"\(https://rulemma\.ru/\)", cr_txt):
+            errors.append("packaging/conda-forge/README.md missing exact root Markdown link '(https://rulemma.ru/)'")
+        for m in re.finditer(rf"https://pypi\.org/pypi/ruspell/({SEMVER_TOKEN})/json", cr_txt):
+            if m.group(1) != version:
+                errors.append(
+                    f"packaging/conda-forge/README.md has stale PyPI JSON URL version {m.group(1)!r} (expected {version!r})"
+                )
+
+
+def check_changelog(version: str, errors: list[str], root: Path = ROOT) -> None:
+    cl = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     if version.endswith("-dev"):
         if "## [Unreleased]" not in cl:
             errors.append("CHANGELOG.md missing '## [Unreleased]' section for dev version")
@@ -383,9 +782,10 @@ def check_changelog(version: str, errors: list[str]) -> None:
         errors.append(f"CHANGELOG.md missing Keep a Changelog reference link '[{version}]: https://...'")
 
 
-def check_repo_hygiene(errors: list[str]) -> None:
+def check_repo_hygiene(errors: list[str], root: Path = ROOT, git_dir: Path | None = None) -> None:
+    git_cwd = git_dir or root
     try:
-        out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
+        out = subprocess.check_output(["git", "ls-files"], cwd=git_cwd, text=True)
         files = [line.strip() for line in out.splitlines() if line.strip()]
     except Exception:
         return
@@ -405,7 +805,7 @@ def check_repo_hygiene(errors: list[str]) -> None:
     path_leak_re = re.compile(r"(/home/[a-zA-Z0-9._-]+/|/Users/[a-zA-Z0-9._-]+/|C:\\Users\\)")
 
     for rel in files:
-        p = ROOT / rel
+        p = root / rel
         if rel.startswith(forbidden_prefixes) or p.name in forbidden_names or rel.endswith(forbidden_suffixes):
             errors.append(f"Forbidden file tracked in git: {rel}")
             continue
@@ -423,23 +823,38 @@ def check_repo_hygiene(errors: list[str]) -> None:
             errors.append(f"Local absolute path leak in {rel}: {m_path.group(0)!r}")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Pre-release consistency & open-source hygiene check for ruspell")
     parser.add_argument(
         "--strict",
         action="store_true",
         help="Require model/manifest.json and benchmarks/results.json even on -dev versions",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=ROOT,
+        help="Directory snapshot to validate (e.g. staged git index checkout)",
+    )
+    parser.add_argument(
+        "--git-dir",
+        type=Path,
+        default=None,
+        help="Repository root for `git ls-files` when --root points to a temporary index export",
+    )
+    args = parser.parse_args(argv)
+    root = args.root.resolve()
+    git_dir = args.git_dir.resolve() if args.git_dir else root
 
     errors: list[str] = []
     notes: list[str] = []
-    version, abi, schema = check_versions(errors)
+    version, abi, schema = check_versions(errors, root=root)
     require_artifacts = args.strict or (bool(version) and not version.endswith("-dev"))
-    check_manifest(version, schema, require_artifacts, errors)
-    check_benchmarks_sync(version, require_artifacts, errors, notes)
-    check_changelog(version, errors)
-    check_repo_hygiene(errors)
+    check_manifest(version, schema, require_artifacts, errors, root=root)
+    check_benchmarks_sync(version, require_artifacts, errors, notes, root=root)
+    check_infographics_and_public_versions(version, require_artifacts, errors, root=root)
+    check_changelog(version, errors, root=root)
+    check_repo_hygiene(errors, root=root, git_dir=git_dir)
 
     if errors:
         print(f"[release-check] FAILED ({len(errors)} issue(s)):", file=sys.stderr)
@@ -452,7 +867,7 @@ def main() -> int:
         print(f"[release-check] NOTE: {note}")
     print(
         f"[release-check] OK ({mode}): version={version}, abi={abi}, model_schema={schema}, "
-        "versions/manifest/licenses/quantization/benchmarks/CHANGELOG/hygiene verified"
+        "versions/manifest/licenses/quantization/benchmarks/RESULTS.md/SVGs/README/backlinks/CHANGELOG/hygiene verified"
     )
     return 0
 
