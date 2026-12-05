@@ -71,7 +71,7 @@ jobs:
       - name: Build sdist and win_amd64 wheel (ruspell.dll with static libgcc + model/)
         shell: pwsh
         run: |
-          python -m pip install --quiet --upgrade "setuptools>=77" build
+          python -m pip install --quiet --upgrade "setuptools>=77.0.3" wheel build
           python -m build --sdist --outdir dist_sdist
           $sdist = Get-ChildItem dist_sdist\ruspell-*.tar.gz | Select-Object -First 1
           if (-not $sdist) { throw "sdist not built" }
