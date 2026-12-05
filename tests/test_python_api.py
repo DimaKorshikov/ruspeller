@@ -832,6 +832,28 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
         for bad in ("проволка", "скороводка", "катридж", "утинный", "бируша", "бируши", "киссон"):
             self.assertFalse(self.sp.in_vocab(bad), f"expected in_vocab({bad!r}) == False")
 
+    def test_v050_lexicon_and_infrared_typo(self) -> None:
+        for prof in ("safe", "balanced"):
+            for src, want in (
+                ("инфрокрасный теплый пол", "инфракрасный теплый пол"),
+                ("инфрокрасная лампа", "инфракрасная лампа"),
+                ("инфрокрасное излучение", "инфракрасное излучение"),
+                ("инфрокрасные обогреватели", "инфракрасные обогреватели"),
+            ):
+                self.assertEqual(self.sp.fix(src, profile=prof), want, f"profile={prof} fix({src!r}) != {want!r}")
+            for keep in (
+                "купить термовентилятор и аэрогрильницу",
+                "антипробуксовочная система и лыжероллеры",
+                "бумагоуничтожитель для офиса",
+                "поездка в муром",
+                "кракелюр и гальваника",
+            ):
+                self.assertEqual(self.sp.fix(keep, profile=prof), keep, f"profile={prof} broke {keep!r}")
+                self.assertFalse(self.sp.check(keep, profile=prof).changed, f"profile={prof} changed {keep!r}")
+        for w in ("инфракрасный", "термовентилятор", "аэрогрильница", "бумагоуничтожитель", "лыжероллеры", "муром"):
+            self.assertTrue(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == True")
+        self.assertFalse(self.sp.in_vocab("инфрокрасный"))
+
 
 if __name__ == "__main__":
     unittest.main()

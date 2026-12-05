@@ -93,6 +93,14 @@ def check_versions(errors: list[str]) -> tuple[str, int, int]:
         if cl_ver != go_ver:
             errors.append(f"Version mismatch: version.go={go_ver!r} != python/ruspell/client.py={cl_ver!r}")
 
+    conda_recipe_path = ROOT / "packaging/conda-forge/recipe.yaml"
+    if conda_recipe_path.exists():
+        recipe_txt = conda_recipe_path.read_text(encoding="utf-8")
+        m_rec = re.search(r'(?m)^\s*version:\s*"([^"]+)"', recipe_txt)
+        rec_ver = m_rec.group(1) if m_rec else ""
+        if rec_ver != go_ver:
+            errors.append(f"Version mismatch: version.go={go_ver!r} != packaging/conda-forge/recipe.yaml={rec_ver!r}")
+
     c_hdr_path = ROOT / "capi/libruspell.h"
     if c_hdr_path.exists():
         c_hdr = c_hdr_path.read_text(encoding="utf-8")

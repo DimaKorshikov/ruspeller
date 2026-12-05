@@ -100,6 +100,7 @@ MUST_NOT_BE_VALID = (
     "бируша",
     "бируши",
     "киссон",
+    "инфрокрасный",
 )
 
 # 2) Valid classical, technical, and 2018-2026 modern Russian forms that MUST be known.
@@ -215,6 +216,9 @@ BUILTIN_CLEAN_TECH_WORDS: dict[str, int] = {
     "беруши": 300, "берушей": 200, "берушам": 120, "берушами": 150, "берушах": 120,
     "кессон": 250, "кессоны": 200, "кессона": 180, "кессонов": 180, "кессоном": 150,
     "кессоне": 150, "кессону": 120, "кессонами": 120, "кессонах": 120,
+    "инфракрасный": 250, "инфракрасная": 200, "инфракрасное": 200, "инфракрасные": 200,
+    "инфракрасного": 180, "инфракрасной": 180, "инфракрасных": 150, "инфракрасным": 150,
+    "инфракрасными": 150, "инфракрасном": 150, "инфракрасную": 150, "инфракрасному": 150,
 }
 
 # Standard Russian abbreviations, units, currency, short everyday nouns, acronyms, and
@@ -581,7 +585,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
-    parser.add_argument("--modern-words-version", default="2026.12.6", help="Provenance version tag for rulemma modern Russian lexicon")
+    parser.add_argument("--modern-words-version", default="2026.12.7", help="Provenance version tag for rulemma modern Russian lexicon")
     parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")

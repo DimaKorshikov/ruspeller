@@ -157,14 +157,15 @@ async function boot(wasmFile) {
     ["Йоханнесбург", "Йоханнесбург"],
     ["самоосознание", "самоосознание"],
     ["троостит", "троостит"],
+    ["инфрокрасный теплый пол", "инфракрасный теплый пол"],
     ["ноэль", "ноэль"],
   ]) {
     const r = JSON.parse(globalThis.ruspellCall("fix", src));
     if (!r.ok || r.data !== want) {
-      throw new Error(`WASM v0.4.5 fix(${src}) = ${JSON.stringify(r)}, want ${want}`);
+      throw new Error(`WASM v0.4.5+ fix(${src}) = ${JSON.stringify(r)}, want ${want}`);
     }
   }
-  for (const w of ["впн", "ноэль", "беруши"]) {
+  for (const w of ["впн", "ноэль", "беруши", "термовентилятор", "инфракрасный"]) {
     const iv = JSON.parse(globalThis.ruspellCall("in_vocab", w));
     if (!iv.ok || iv.data !== true) {
       throw new Error(`WASM v0.4.5 in_vocab(${w}) failed: ${JSON.stringify(iv)}`);

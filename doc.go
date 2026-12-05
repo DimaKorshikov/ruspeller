@@ -11,4 +11,8 @@
 // units, SKUs, Roman numerals, global Latin brands, acronyms, mid-sentence proper
 // nouns, and custom domain whitelists layered via zero-copy WithWhitelist/WithWhitelistBytes
 // and WithOverrides/WithOverridesBytes.
+//
+// Part of the open Russian NLP ecosystem: https://rulemma.ru/
+// (online tools: https://rulemma.ru/tools/, HTTP API: https://rulemma.ru/api/,
+// Python wheels on PyPI: https://pypi.org/project/ruspell/).
 package ruspell

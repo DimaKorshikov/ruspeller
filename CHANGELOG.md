@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
+Выпуск дистрибуции в **PyPI (`pip install ruspell`)** через OIDC Trusted Publishing (`sdist` + 5 платформенных колёс Linux/macOS/Windows без компилятора Go), готового рецепта **`conda-forge`** (`rattler-build` v1) и обновлённой открытой модели **`2026.12.6`** с синхронизацией опубликованного тега `rulemma v0.6.5` (`dict=2026.12.7`, `+156` форм) и исправлением опечатки `инфрокрасный* → инфракрасный*`. **100% обратная совместимость** Go API, C-ABI (`ABI=1`), Python API, CLI и WASM; побитовое сохранение рекордных метрик качества `v0.4.5` на всех открытых и 4-доменном наборах (`RUSpellRU F1 62.03%`, `Broken 0.081%`; `MultidomainGold F1 51.32%`, `Broken 0.274%`; `RuSpellGold F1 55.75%`, `Broken 0.236%`; `Fix Clean 0.249%`; 4-доменный `F1 56.47%`).
+
+### Добавлено
+
+- **Публикация в PyPI (`pip install ruspell`) без API-токенов (`.github/workflows/release-pypi.yml`, `pyproject.toml`, `setup.py`):**
+  - добавлен многоплатформенный workflow `.github/workflows/release-pypi.yml` с триггерами `push` по тегу `v*.*.*` и ручным `workflow_dispatch` (`testpypi` / `pypi` / `dry-run`), строгой проверкой совпадения тега с версией пакета и публикацией через OIDC (`pypa/gh-action-pypi-publish@release/v1`, окружения `testpypi` и `pypi`);
+  - сборка `sdist` (`twine check --strict`, проверка состава `MANIFEST.in` и отсутствия приватных файлов и бинарников) и **5 платформенных колёс (`py3-none-<plat>`)** строго из `sdist`: Linux `manylinux_2_28_x86_64` и `manylinux_2_28_aarch64` (`auditwheel repair` + установка Go `1.23.12` с проверкой SHA-256), macOS `macosx_11_0_arm64` и `macosx_11_0_x86_64` (`lipo`/`otool -L`/`vtool` с проверкой `platform MACOS` и числового `minos <= 11.0`), Windows `win_amd64` (проверка `objdump -p ruspell.dll` против `libgcc`/`libwinpthread` и контроль кода возврата каждого шага);
+  - отдельное задание проверки установки каждого из 5 колёс `verify-wheels` на чистых раннерах без Go из `/tmp` (на POSIX — `spawn` + проверка `os.fork()` → `RuntimeError`; на Windows — установка в кириллический путь без MinGW/Go в `PATH`, `200× ruspell_free_str`, `270` потоков Win32 FLS `ruspell_last_error()`, `fix_tsv` и `spawn`), строгий валидатор точного состава 6 артефактов (`1 sdist + 5 колёс`) перед OIDC-публикацией и сверка SHA-256 опубликованных файлов в TestPyPI;
+  - в `pyproject.toml` заданы `requires = ["setuptools>=77.0.3", "wheel"]`, явный `readme = {file = "README.md", content-type = "text/markdown"}`, `Documentation` URL и классификаторы Python 3.9–3.13; в `setup.py` добавлены явный `CGO_ENABLED=1` и поддержка кросс-архитектурной сборки по `GOARCH`; все изображения, SVG и ссылки репозитория в `README.md` переведены на абсолютные URL с привязкой к тегу `v0.5.0` для корректного отображения на странице PyPI.
+- **Рецепт `conda-forge` (`packaging/conda-forge/recipe.yaml`, `packaging/conda-forge/README.md`, `tools/release_check.py`):**
+  - подготовлен рецепт `rattler-build` v1 (`schema_version: 1`) с `compiler('go-cgo')`, `compiler('c')`/`stdlib('c')` на Unix и `compiler('m2w64_c')`/`stdlib('m2w64_c')` на Windows, полным SPDX `MIT AND BSD-3-Clause AND CC-BY-SA-3.0 AND Unicode-3.0`, тремя файлами лицензий (`LICENSE`, `THIRD_PARTY_LICENSES`, `model/LICENSE`) и smoke-тестами `Fix`/`FixLayout`/`InVocab`; в `tools/release_check.py` добавлена автоматическая сверка версии `packaging/conda-forge/recipe.yaml` с `version.go`.
+
+### Улучшено и исправлено
+
+- **Открытая модель `2026.12.6` (`tools/build_model.py`, `tools/update_manifest.py`, `model/`):**
+  - синхронизирована современная русская лексика с опубликованным тегом `rulemma v0.6.5` (`dict=2026.12.7`, извлечена `8 771` уникальная форма, `+156` к `v0.6.4`, в модель включено `8 770` — единственное намеренное исключение `паетки` в `MUST_NOT_BE_VALID`, включая `термовентилятор`, `аэрогрильница`, `бумагоуничтожитель`, `антипробуксовочная`, `противобуксовочная`, `лыжероллеры`, `эспадрилья`, `кракелюр`, `гальваника`, `муром`, `велосиденье`, `ошиповка`, `аудиобар`, `видяха`, `мусоросжигательный` и др.);
+  - добавлены `12` падежных форм прилагательного `инфракрасный*` в `BUILTIN_CLEAN_TECH_WORDS` и `"инфрокрасный"` в `MUST_NOT_BE_VALID` (`31` запрещённая опечатка; `инфрокрасный теплый пол → инфракрасный теплый пол` исправляется в обоих профилях; итого `3 064 372` известных формы — `65 000` униграмм + `2 999 372` защитных форм, `500 000` биграмм, `4.83 МиБ`).
+- **Тесты (`v050_test.go`, `tests/test_python_api.py`, `tests/test_wasm.py`, `tests/test_packaging.py`):**
+  - добавлен `v050_test.go` (`13` позитивных сценариев — все `12` падежных форм `инфрокрасный*` + верхний регистр, `9` защитных фраз `rulemma v0.6.5` с проверкой `Fix` и `Check.Changed == false` в обоих профилях, `27` `InVocab == true` и `1` `InVocab == false`);
+  - расширены `tests/test_python_api.py` (`test_v050_lexicon_and_infrared_typo`), `tests/test_wasm.py` и `tests/test_packaging.py` (`test_release_pypi_workflow_and_readme_urls`: структурная проверка YAML прав OIDC, матрицы событий/тегов, валидатора 6 артефактов и абсолютных URL).
+
 ## [0.4.5] - 2026-12-04
 
 Патч-релиз системных правил русской модели ошибок и пополнения открытой модели **`2026.12.5`** (синхронизация с опубликованным тегом `rulemma v0.6.4`, `dict=2026.12.6`, `+64` формы) по живой обратной связи на товарных и бытовых запросах. Закрыты все 6 реальных ошибок (`проволка стальная → проволока стальная` вместо `проводка`, `скороводка → сковородка`, `катридж → картридж`, `пух утинный → пух утиный`, `бируша → беруши`, `киссон → кессон`) в обоих профилях (`ProfileSafe` и `ProfileBalanced`) и обновлены исторические рекорды F1 сразу на всех трёх открытых наборах без роста порчи на чистом срезе: **`RUSpellRU F1 62.03%`** (`P 85.75%`, `R 48.58%`, **`Broken 0.081%`**, `+0` ложных правок), **`MultidomainGold F1 51.32%`** (`+0.24 п.п.`, `P 73.09%`, `R 39.54%`, **`Broken 0.274%`**) и **`RuSpellGold F1 55.75%`** (`+0.19 п.п.`, `P 75.00%`, `R 44.36%`, **`Broken 0.236%`**, `+0` ложных правок), при сохранении **`Fix Clean 0.249%`** (`107/42 965`) и **100% обратной совместимости** Go API, C-ABI (`ABI=1`), Python API, CLI и WASM.
@@ -247,7 +270,8 @@
 - **Склейки и контекстные омофоны отложены в `v0.2.0`:** униграммный движок намеренно не меняет уже валидные слова (`не`/`ни`) и ещё не разделяет слитные фразы (`вообщем` → `в общем`, `ктото` → `кто-то`, `купитьтелефон` → `купить телефон`). Пропуски снижают Recall, а попытки исправить слитные несловарные токены одним словом (`wrong_fix`) вместе с единичными ложными правками (`broken_clean`) ограничивают Precision на `RUSpellRU test` уровнем `64.7%` на оценщике v1 (`69.4%` на оценщике v2 в `v0.1.1`) при очень низком `Broken Rate = 0.20–0.21%` на чистых словах.
 - **Приватные списки брендов строго вне репозитория:** открытый `ruspell` содержит только базовую защиту международных брендов, фонотактику и `TitleCase`/аббревиатурные правила; отраслевые списки подключаются извне через zero-copy `WithWhitelist` / `WithOverrides`.
 
-[Unreleased]: https://github.com/DimaKorshikov/ruspeller/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/DimaKorshikov/ruspeller/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/DimaKorshikov/ruspeller/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/DimaKorshikov/ruspeller/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/DimaKorshikov/ruspeller/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/DimaKorshikov/ruspeller/compare/v0.4.2...v0.4.3

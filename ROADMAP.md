@@ -1,6 +1,6 @@
 # Дорожная карта `ruspell`
 
-> **Статус:** `v0.4.5` (выпущен 2026-12-04; системные правила полногласия `о[л/р]о`/`е[л/р]е`, несмежной перестановки `X Y Z ↔ Z Y X`, окончания шипящих `-ша → -ши`, проверенных русских орфографических удвоений по 3M-слою `validSet` и модель **`2026.12.5`** с синхронизацией `rulemma v0.6.4`: рекорды на всех трёх открытых наборах без роста порчи чистых слов — **`RUSpellRU F1 = 62.03%`**, `P = 85.75%`, **`Broken = 0.081%`**, **`MultidomainGold F1 = 51.32%`** (`+0.24 п.п.`, `P = 73.09%`, **`Broken = 0.274%`**), **`RuSpellGold F1 = 55.75%`** (`+0.19 п.п.`, **`Broken = 0.236%`**), **`Fix Clean = 0.249%`** (`107/42 965`), 4-доменный **`F1 = 56.47%`** vs `7.87%` у конкурентов при `0.00%` на чистых новостях; следующий этап — `v0.5.0` PyPI / `conda-forge`)
+> **Статус:** `v0.5.0` (выпущен 2026-12-05; дистрибуция PyPI `pip install ruspell` через OIDC — `sdist` + 5 платформенных колёс Linux/macOS/Windows без Go, готовый рецепт `conda-forge` `rattler-build` v1, модель **`2026.12.6`** с синхронизацией `rulemma v0.6.5` + `инфракрасный*`: сохранены рекорды F1 на всех трёх открытых наборах — **`RUSpellRU F1 = 62.03%`**, `P = 85.75%`, **`Broken = 0.081%`**, **`MultidomainGold F1 = 51.32%`**, `P = 73.09%`, **`Broken = 0.274%`**, **`RuSpellGold F1 = 55.75%`**, **`Broken = 0.236%`**, **`Fix Clean = 0.249%`** (`107/42 965`), 4-доменный **`F1 = 56.47%`** vs `7.87%` у конкурентов при `0.00%` на чистых новостях; следующий этап — PR в `conda-forge/staged-recipes` и `v0.6.0` `npm` / PHP)
 > **Контур:** открытый open-source проект (код — MIT, комплектная модель `model/` — `CC-BY-SA-3.0` + атрибуция Unicode CLDR 49 `Unicode-3.0` в `THIRD_PARTY_LICENSES`, `model/LICENSE` и `model/manifest.json`), сателлит экосистемы [rulemma](https://github.com/DimaKorshikov/rulemma)
 > **Стек:** единое ядро Go `stdlib` (0 зависимостей) → `C-ABI (ABI=1)` + `WASM` → Python (`PyPI`/`conda-forge`), TS/JS (`npm`), PHP (`Composer`), C# (`NuGet`), Java/Kotlin (`Maven`), CLI
 
@@ -163,25 +163,25 @@
   - Модель обновлена до **`2026.12.5`** (`3 064 250` известных форм, `4.83 МиБ`): синхронизированы `8 614` из `8 615` форм опубликованного тега `rulemma v0.6.4` (`dict=2026.12.6`, `+64` формы: `впн`, `усб`, `пвз`, `гкл`, `гвл`, `чпу`, `шим`, `ттх` и др.), пополнены `41` бытовая/офисная/инженерная форма (`сковородка*`, `картридж*`, `утиный*`, `беруши*`, `кессон*`), добавлены `ноэль` и `арденны` в Layer 2 и `7` опечаток в `MUST_NOT_BE_VALID` (`30` всего).
   - Итог (`ProfileSafe`, оценщик `v2.0`): обновлены рекорды на всех трёх открытых наборах — **`RUSpellRU F1 = 62.03%`** (`P = 85.75%`, `R = 48.58%`, **`Broken = 0.081%`**), **`MultidomainGold F1 = 51.32%`** (`+0.24 п.п.`, `P = 73.09%`, `R = 39.54%`, **`Broken = 0.274%`**), **`RuSpellGold F1 = 55.75%`** (`+0.19 п.п.`, **`Broken = 0.236%`**), **`Fix Clean = 0.249%`** (`107/42 965`), 4-доменный набор `F1 = 56.47%` (чистые новости `0.00%`).
 
-### Этап 4 — `v0.5.0`: Дистрибуция в PyPI (`pip`) и `conda-forge` (`conda` / `mamba` / `pixi`)
+### Этап 4 — `v0.5.0`: Дистрибуция в PyPI (`pip`) и `conda-forge` (`conda` / `mamba` / `pixi`) ✅ (PyPI + рецепт `conda-forge`, 2026-12-05)
 
-Контур: **`[PUBLIC: ruspell]`** (публикуется только открытое ядро и базовая модель `model/` с явным раскрытием лицензий данных `CC-BY-SA-3.0` + `Unicode-3.0`). Чёткое разведение имён: репозиторий и Go-модуль — **`ruspeller`** (`github.com/DimaKorshikov/ruspeller`), Go-пакет и Python-импорт — **`ruspell`**, имя дистрибутива фиксируется перед регистрацией Pending Publisher. Цель — установка одной командой без компилятора Go на Linux, macOS и Windows ещё до заморозки `v1.0.0`.
+Контур: **`[PUBLIC: ruspell]`** (публикуется только открытое ядро и базовая модель `model/` с явным раскрытием лицензий данных `CC-BY-SA-3.0` + `Unicode-3.0`). Чёткое разведение имён: репозиторий и Go-модуль — **`ruspeller`** (`github.com/DimaKorshikov/ruspeller`), Go-пакет и Python-импорт/PyPI-дистрибутив — **`ruspell`** (`pip install ruspell`). Цель — установка одной командой без компилятора Go на Linux, macOS и Windows ещё до заморозки `v1.0.0`.
 
-- **1. Подготовка пакета и переносимости:**
-  - `MANIFEST.in` + раздельная приёмка `sdist` (сборка с компилятором Go) и готовых колёс (без компилятора Go): включить Go-исходники (`*.go`, `capi/`, `go.mod`), файлы модели `model/`, `LICENSE`, `THIRD_PARTY_LICENSES`, `model/LICENSE` и документацию.
-  - **Одна копия модели на установку:** проверять, что модель не дублируется одновременно внутри Go-библиотеки и в ресурсах Python.
-  - `setup.py`: собирать `.so`/`.dylib`/`.dll` прямо в `self.build_lib / "ruspell"` с флагами `-ldflags="-s -w"`.
-  - **Проверки по платформам:** Linux — минимальная `glibc` и зависимости готового wheel после `auditwheel repair`; macOS — архитектура и deployment target; Windows — загрузка `libruspell.dll` без MinGW в `PATH`, кириллические пути и `ruspell_free_str`.
-  - `pyproject.toml` и отображение на PyPI: явная классификация лицензий кода и данных, `setuptools>=77`, проверка `twine check`, абсолютные URL ассетов с привязкой к тегу.
-- **2. Публикация в PyPI (`pip install ruspell`):**
-  - **Одноразовая настройка владельца:** 2FA + **Pending Publishers (OIDC Trusted Publishing)** на `test.pypi.org` и `pypi.org` для `DimaKorshikov/ruspeller` + `.github/workflows/release-pypi.yml` + GitHub Environments `testpypi`/`pypi`.
-  - **5 wheels (`py3-none-<plat>`) + 1 sdist:** Linux `manylinux_2_28_{x86_64,aarch64}`, macOS `macosx_{11_0_arm64,10_15_x86_64}`, Windows `win_amd64` + `sdist`.
-  - **Приёмка до продового PyPI:** установка каждого wheel на чистом раннере **без Go** из `/tmp` (включая `fork`/`spawn` и SHA-256 `model/manifest.json`), сначала прогон на TestPyPI, затем автопубликация по тегу `vX.Y.Z` через `pypa/gh-action-pypi-publish`.
+- **1. Подготовка пакета и переносимости ✅:**
+  - `MANIFEST.in` + раздельная приёмка `sdist` (сборка с компилятором Go) и готовых колёс (без компилятора Go): Go-исходники (`*.go`, `capi/`, `go.mod`), файлы модели `model/`, `LICENSE`, `THIRD_PARTY_LICENSES`, `model/LICENSE` и документация.
+  - **Одна копия модели на установку:** проверяется в `tests/test_packaging.py` и `.github/workflows/release-pypi.yml` (ровно `ruspell/model/manifest.json` + 3 `.gz` + `LICENSE`).
+  - `setup.py`: сборка `.so`/`.dylib`/`.dll` прямо в `self.build_lib / "ruspell"` с флагами `-trimpath -buildvcs=false -ldflags="-s -w"`, `CGO_ENABLED=1` и поддержкой кросс-сборки по `GOARCH`.
+  - **Проверки по платформам:** Linux — `auditwheel repair` на `manylinux_2_28_{x86_64,aarch64}` + SHA-256 верифицированный Go `1.23.12`; macOS — `lipo`/`otool -L`/`vtool` с проверкой `platform MACOS` и числового `minos <= 11.0` (`macosx_11_0_arm64`, `macosx_11_0_x86_64`); Windows — `objdump -p ruspell.dll` (ноль импортов `libgcc`/`libwinpthread`), установка в кириллический путь без MinGW в `PATH`, `200× ruspell_free_str` и `270` потоков Win32 FLS.
+  - `pyproject.toml` и отображение на PyPI: SPDX `MIT AND BSD-3-Clause AND CC-BY-SA-3.0 AND Unicode-3.0`, `setuptools>=77.0.3`, `twine check --strict`, абсолютные URL ассетов с привязкой к тегу `v0.5.0`.
+- **2. Публикация в PyPI (`pip install ruspell`) ✅:**
+  - **OIDC Trusted Publishing:** Pending Publishers на `test.pypi.org` и `pypi.org` для `DimaKorshikov/ruspeller` + `.github/workflows/release-pypi.yml` + GitHub Environments `testpypi` и `pypi`.
+  - **5 wheels (`py3-none-<plat>`) + 1 sdist:** Linux `manylinux_2_28_{x86_64,aarch64}`, macOS `macosx_11_0_{arm64,x86_64}`, Windows `win_amd64` + `sdist`.
+  - **Приёмка до продового PyPI:** отдельное задание проверки `verify-wheels` на всех 5 платформах без Go из `/tmp` (`fork`/`spawn`, лицензии PEP 639, `SHA-256` модели), строгая сверка состава 6 файлов и `SHA-256` после загрузки в `testpypi`, затем автопубликация по тегу `v0.5.0` через `pypa/gh-action-pypi-publish@release/v1`.
+  - **Модель `2026.12.6` (`3 064 372` известных формы, `4.83 МиБ`):** синхронизация с опубликованным тегом `rulemma v0.6.5` (`dict=2026.12.7`, `+156` форм) и исправление опечатки `инфрокрасный* → инфракрасный*` при побитовом сохранении рекордного F1 на всех открытых наборах (`62.03% / 51.32% / 55.75%`, `Fix Clean 0.249%`).
 - **3. Публикация в `conda-forge` (`conda install -c conda-forge ruspell`):**
-  - **Предпосылка:** опубликованный тег `v0.5.0` на GitHub и проверенная сборка на 5 платформах.
-  - **Рецепт (`recipe.yaml` v1 + `build.sh` / `bld.bat`):** `${{ compiler('c') }}`, `${{ stdlib('c') }}`, `${{ compiler('go-cgo') }}`, совместное испытание C toolchain и загрузки на чистой целевой платформе, `LICENSE` + `THIRD_PARTY_LICENSES`, smoke-тест `Fix` / `FixLayout`.
-  - **Раздельные вехи:** (1) публикация PyPI → (2) PR в `conda-forge/staged-recipes` и зелёный CI по 5 платформам → (3) принятие сопровождающими (срок внешнего ревью вынесен за рамки обязательств релиза ядра).
-  - **Пост-релиз:** бейджи PyPI / `conda-forge` в `README.md` и релизный бриф для `rulemma.ru`.
+  - **Готовый шаблон рецепта ✅:** `packaging/conda-forge/recipe.yaml` (`rattler-build` v1: `go-cgo`, `c`/`stdlib`, `m2w64_c` на Windows, полный SPDX, `LICENSE`/`THIRD_PARTY_LICENSES`/`model/LICENSE`, smoke-тесты `Fix`/`FixLayout`/`InVocab`; в `source.sha256` стоит заглушка до подстановки хэша опубликованного PyPI `sdist`) + `packaging/conda-forge/README.md` + сверка версии в `tools/release_check.py`.
+  - **Раздельные вехи:** (1) публикация `v0.5.0` на PyPI → (2) подстановка `sha256` sdist с PyPI и PR в `conda-forge/staged-recipes` с зелёным CI по 5 платформам → (3) принятие сопровождающими (срок внешнего ревью вынесен за рамки обязательств релиза ядра).
+  - **Пост-релиз:** бейджи PyPI в `README.md` и релизный бриф для `rulemma.ru`.
 
 ### Этап 5 — `v0.6.0` (Волна 1 биндингов): TypeScript / JavaScript (`npm`) и PHP 8.x (`Packagist / Composer`)
 Контур: **`[PUBLIC: ruspell]`** (переиспользует артефакты CI `.wasm` и `.so/.dylib/.dll`).

@@ -1,0 +1,843 @@
+name: Release PyPI Wheels & Sdist
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Publish target (testpypi | pypi | dry-run)"
+        required: true
+        default: "testpypi"
+        type: choice
+        options:
+          - testpypi
+          - pypi
+          - dry-run
+
+permissions:
+  contents: read
+
+jobs:
+  build-sdist:
+    name: Build & verify sdist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version_check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Verify release consistency & tag match
+        id: version_check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          python3 tools/update_manifest.py --check
+          python3 tools/release_check.py --strict
+          python3 - <<'EOF'
+          import os, tomllib
+          from pathlib import Path
+
+          pkg_ver = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          event = os.environ.get("EVENT_NAME", "")
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref_name = os.environ.get("REF_NAME", "")
+          target = os.environ.get("TARGET", "")
+          is_prod = (event == "push") or (event == "workflow_dispatch" and target == "pypi")
+          if is_prod:
+              expected_tag = f"v{pkg_ver}"
+              if ref_type != "tag" or ref_name != expected_tag:
+                  raise SystemExit(
+                      f"Production PyPI release requires exact git tag {expected_tag!r}, "
+                      f"got ref_type={ref_type!r}, ref_name={ref_name!r}"
+                  )
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as f:
+                  f.write(f"version={pkg_ver}\n")
+          print(f"Release version/tag check OK: pkg_ver={pkg_ver}, event={event}, ref={ref_type}:{ref_name}")
+          EOF
+
+      - name: Build & inspect clean sdist
+        run: |
+          python -m pip install --upgrade pip "setuptools>=77.0.3" wheel build twine
+          python -m build --sdist --no-isolation -o dist .
+          python -m twine check --strict dist/*.tar.gz
+          python3 - <<'EOF'
+          import tarfile, tomllib
+          from pathlib import Path
+
+          pkg_ver = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          tar_path = Path("dist") / f"ruspell-{pkg_ver}.tar.gz"
+          assert tar_path.is_file(), f"Expected sdist {tar_path} not found"
+          with tarfile.open(tar_path, "r:gz") as tf:
+              names = tf.getnames()
+          joined = "\n".join(names)
+          for required in (
+              "LICENSE",
+              "THIRD_PARTY_LICENSES",
+              "README.md",
+              "CHANGELOG.md",
+              "go.mod",
+              "version.go",
+              "capi/capi.go",
+              "capi/libruspell.h",
+              "model/manifest.json",
+              "model/LICENSE",
+              "model/unigrams.tsv.gz",
+              "model/valid_words.fc.gz",
+              "model/bigrams.tsv.gz",
+              "python/ruspell/__init__.py",
+              "python/ruspell/client.py",
+              "python/ruspell/_native.py",
+          ):
+              assert any(n.endswith("/" + required) for n in names), f"Missing {required} in sdist"
+          for forbidden_dir in ("/private/", "/tmp/", "/.agents/"):
+              assert forbidden_dir not in joined, f"Forbidden directory {forbidden_dir!r} leaked into sdist"
+          for forbidden_ext in ("_test.go", ".so", ".dylib", ".dll", ".wasm"):
+              assert not any(n.endswith(forbidden_ext) for n in names), f"Forbidden file suffix {forbidden_ext!r} leaked into sdist"
+          print(f"sdist verified: {tar_path.name} ({tar_path.stat().st_size} bytes, {len(names)} entries)")
+          EOF
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ruspell-sdist
+          path: dist/ruspell-*.tar.gz
+          if-no-files-found: error
+
+  build-linux-wheels:
+    name: Build Linux wheel (${{ matrix.arch }})
+    needs: build-sdist
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    container:
+      image: quay.io/pypa/manylinux_2_28_${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            goarch: amd64
+            go_sha256: d3847fef834e9db11bf64e3fb34db9c04db14e068eeb064f49af747010454f90
+            runner: ubuntu-latest
+          - arch: aarch64
+            goarch: arm64
+            go_sha256: 52ce172f96e21da53b1ae9079808560d49b02ac86cecfa457217597f9bc28ab3
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ruspell-sdist
+          path: sdist
+
+      - name: Install Go 1.23.12 inside manylinux_2_28 (SHA-256 verified)
+        run: |
+          curl -fsSL "https://go.dev/dl/go1.23.12.linux-${{ matrix.goarch }}.tar.gz" -o /tmp/go.tar.gz
+          echo "${{ matrix.go_sha256 }}  /tmp/go.tar.gz" | sha256sum -c -
+          rm -rf /usr/local/go
+          tar -C /usr/local -xzf /tmp/go.tar.gz
+          rm -f /tmp/go.tar.gz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+          /usr/local/go/bin/go version
+
+      - name: Build & repair manylinux wheel strictly from sdist
+        run: |
+          export PATH="/usr/local/go/bin:$PATH"
+          export CGO_ENABLED=1
+          PY=/opt/python/cp312-cp312/bin/python
+          "$PY" -m pip install --upgrade pip "setuptools>=77.0.3" wheel auditwheel twine
+          mkdir -p wheelhouse_raw wheelhouse
+          "$PY" -m pip wheel --no-build-isolation --no-deps -w wheelhouse_raw sdist/ruspell-*.tar.gz
+          "$PY" -m auditwheel repair --plat "manylinux_2_28_${{ matrix.arch }}" -w wheelhouse wheelhouse_raw/ruspell-*.whl
+          "$PY" -m auditwheel show wheelhouse/ruspell-*.whl
+          "$PY" -m twine check --strict wheelhouse/ruspell-*.whl
+          "$PY" - <<'EOF'
+          import glob, zipfile
+          whls = glob.glob("wheelhouse/ruspell-*.whl")
+          assert len(whls) == 1, f"Expected 1 wheel, got {whls}"
+          with zipfile.ZipFile(whls[0]) as zf:
+              names = zf.namelist()
+          assert "ruspell/libruspell.so" in names, "Missing ruspell/libruspell.so"
+          model_manifests = [n for n in names if n.endswith("manifest.json")]
+          assert model_manifests == ["ruspell/model/manifest.json"], f"Expected single model copy, got {model_manifests}"
+          assert any(n.endswith(".dist-info/licenses/LICENSE") for n in names), "Missing PEP 639 LICENSE"
+          assert any(n.endswith(".dist-info/licenses/THIRD_PARTY_LICENSES") for n in names), "Missing PEP 639 THIRD_PARTY_LICENSES"
+          assert any(n.endswith(".dist-info/licenses/model/LICENSE") for n in names), "Missing PEP 639 model/LICENSE"
+          print(f"Linux wheel verified: {whls[0]} ({len(names)} entries)")
+          EOF
+          ls -lh wheelhouse/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-linux-${{ matrix.arch }}
+          path: wheelhouse/ruspell-*.whl
+          if-no-files-found: error
+
+  build-macos-wheels:
+    name: Build macOS wheel (${{ matrix.plat }})
+    needs: build-sdist
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            goarch: arm64
+            lipo_arch: arm64
+            deploy_target: "11.0"
+            plat: macosx_11_0_arm64
+          - runner: macos-15-intel
+            goarch: amd64
+            lipo_arch: x86_64
+            deploy_target: "11.0"
+            plat: macosx_11_0_x86_64
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ruspell-sdist
+          path: sdist
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.23"
+          cache: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build & inspect macOS wheel strictly from sdist
+        env:
+          CGO_ENABLED: "1"
+          GOARCH: ${{ matrix.goarch }}
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deploy_target }}
+          CGO_CFLAGS: -mmacosx-version-min=${{ matrix.deploy_target }}
+          CGO_LDFLAGS: -mmacosx-version-min=${{ matrix.deploy_target }}
+          RUSPELL_PLAT_NAME: ${{ matrix.plat }}
+        run: |
+          python -m pip install --upgrade pip "setuptools>=77.0.3" wheel twine
+          mkdir -p wheelhouse dylib_inspect
+          python -m pip wheel --no-build-isolation --no-deps -w wheelhouse sdist/ruspell-*.tar.gz
+          python -m twine check --strict wheelhouse/ruspell-*.whl
+          python - <<'EOF'
+          import glob, re, subprocess, zipfile
+          whls = glob.glob("wheelhouse/ruspell-*.whl")
+          assert len(whls) == 1, f"Expected 1 wheel, got {whls}"
+          with zipfile.ZipFile(whls[0]) as zf:
+              names = zf.namelist()
+              assert "ruspell/libruspell.dylib" in names, "Missing ruspell/libruspell.dylib"
+              model_manifests = [n for n in names if n.endswith("manifest.json")]
+              assert model_manifests == ["ruspell/model/manifest.json"], f"Expected single model copy, got {model_manifests}"
+              assert any(n.endswith(".dist-info/licenses/LICENSE") for n in names), "Missing PEP 639 LICENSE"
+              assert any(n.endswith(".dist-info/licenses/THIRD_PARTY_LICENSES") for n in names), "Missing PEP 639 THIRD_PARTY_LICENSES"
+              assert any(n.endswith(".dist-info/licenses/model/LICENSE") for n in names), "Missing PEP 639 model/LICENSE"
+              zf.extract("ruspell/libruspell.dylib", "dylib_inspect")
+          dylib = "dylib_inspect/ruspell/libruspell.dylib"
+          lipo_out = subprocess.check_output(["lipo", "-info", dylib], text=True).strip()
+          print("lipo:", lipo_out)
+          assert "${{ matrix.lipo_arch }}" in lipo_out, f"Unexpected arch in {lipo_out}"
+          otool_out = subprocess.check_output(["otool", "-L", dylib], text=True)
+          print("otool -L:\n" + otool_out)
+          for line in otool_out.splitlines()[1:]:
+              dep = line.strip().split(" ", 1)[0]
+              if not dep or dep.endswith("libruspell.dylib"):
+                  continue
+              if not (dep.startswith("/usr/lib/") or dep.startswith("/System/Library/")):
+                  raise SystemExit(f"Non-system macOS dylib dependency detected: {dep}")
+          vtool_out = subprocess.check_output(["vtool", "-show-build", dylib], text=True)
+          print("vtool -show-build:\n" + vtool_out)
+          if not re.search(r"(?i)\bplatform\s+MACOS\b", vtool_out):
+              raise SystemExit(f"Missing platform MACOS in vtool output:\n{vtool_out}")
+          minos_match = re.search(r"\bminos\s+(\d+)\.(\d+)(?:\.(\d+))?", vtool_out)
+          if not minos_match:
+              raise SystemExit(f"Missing numeric minos in vtool output:\n{vtool_out}")
+          got_minos = (
+              int(minos_match.group(1)),
+              int(minos_match.group(2)),
+              int(minos_match.group(3) or 0),
+          )
+          target_parts = [int(p) for p in "${{ matrix.deploy_target }}".split(".")]
+          while len(target_parts) < 3:
+              target_parts.append(0)
+          max_minos = tuple(target_parts[:3])
+          if got_minos > max_minos:
+              raise SystemExit(
+                  f"Mach-O minos {got_minos} exceeds advertised wheel deploy_target {max_minos}"
+              )
+          print(f"Mach-O platform=MACOS minos={got_minos} <= deploy_target={max_minos} OK")
+          EOF
+          ls -lh wheelhouse/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.plat }}
+          path: wheelhouse/ruspell-*.whl
+          if-no-files-found: error
+
+  build-windows-wheel:
+    name: Build Windows wheel (win_amd64)
+    needs: build-sdist
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ruspell-sdist
+          path: sdist
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.23"
+          cache: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build & inspect Windows wheel strictly from sdist
+        shell: pwsh
+        env:
+          CGO_ENABLED: "1"
+          GOARCH: "amd64"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          function Assert-LastExitCode([string]$StepName) {
+            if ($LASTEXITCODE -ne 0) {
+              throw "$StepName failed with exit code $LASTEXITCODE"
+            }
+          }
+
+          gcc --version
+          Assert-LastExitCode "gcc --version"
+          python -m pip install --upgrade pip "setuptools>=77.0.3" wheel twine
+          Assert-LastExitCode "pip install build tools"
+          New-Item -ItemType Directory -Force -Path wheelhouse, dll_inspect | Out-Null
+
+          $sdists = @(Get-ChildItem sdist\ruspell-*.tar.gz)
+          if ($sdists.Count -ne 1) {
+            throw "Expected exactly 1 sdist in sdist/, got $($sdists.Count)"
+          }
+          $sdist = $sdists[0].FullName
+
+          python -m pip wheel --no-build-isolation --no-deps -w wheelhouse $sdist
+          Assert-LastExitCode "pip wheel"
+
+          $whls = @(Get-ChildItem wheelhouse\ruspell-*.whl)
+          if ($whls.Count -ne 1) {
+            throw "Expected exactly 1 wheel in wheelhouse/, got $($whls.Count)"
+          }
+          $whlPath = $whls[0].FullName
+
+          python -m twine check --strict $whlPath
+          Assert-LastExitCode "twine check --strict"
+
+          python -c "import sys, zipfile; z=zipfile.ZipFile(sys.argv[1]); names=z.namelist(); assert 'ruspell/ruspell.dll' in names; assert [n for n in names if n.endswith('manifest.json')] == ['ruspell/model/manifest.json']; assert any(n.endswith('.dist-info/licenses/LICENSE') for n in names); assert any(n.endswith('.dist-info/licenses/THIRD_PARTY_LICENSES') for n in names); assert any(n.endswith('.dist-info/licenses/model/LICENSE') for n in names); z.extract('ruspell/ruspell.dll', 'dll_inspect')" "$whlPath"
+          Assert-LastExitCode "inspect wheel ZIP"
+
+          $objdumpOut = & objdump -p dll_inspect\ruspell\ruspell.dll
+          Assert-LastExitCode "objdump -p"
+          $imports = @($objdumpOut | Select-String "DLL Name:")
+          if ($imports.Count -lt 1) {
+            throw "objdump -p did not parse any 'DLL Name:' entries from ruspell.dll"
+          }
+          Write-Host "ruspell.dll PE imports ($($imports.Count)):"
+          $imports | ForEach-Object { Write-Host $_.Line }
+          $bad = @($imports | Where-Object { $_.Line -match '(?i)libgcc|libwinpthread|libstdc\+\+|mingw|msys' })
+          if ($bad.Count -gt 0) {
+            throw "ruspell.dll links forbidden non-system MinGW runtime DLL(s): $($bad -join '; ')"
+          }
+          Get-ChildItem wheelhouse
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-win-amd64
+          path: wheelhouse/ruspell-*.whl
+          if-no-files-found: error
+
+  verify-wheels:
+    name: Verify clean wheel without Go (${{ matrix.label }})
+    needs:
+      - build-linux-wheels
+      - build-macos-wheels
+      - build-windows-wheel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            runner: ubuntu-latest
+            artifact: wheel-linux-x86_64
+            is_windows: false
+          - label: linux-aarch64
+            runner: ubuntu-24.04-arm
+            artifact: wheel-linux-aarch64
+            is_windows: false
+          - label: macos-arm64
+            runner: macos-15
+            artifact: wheel-macosx_11_0_arm64
+            is_windows: false
+          - label: macos-x86_64
+            runner: macos-15-intel
+            artifact: wheel-macosx_11_0_x86_64
+            is_windows: false
+          - label: win-amd64
+            runner: windows-latest
+            artifact: wheel-win-amd64
+            is_windows: true
+    steps:
+      # Intentionally NO actions/checkout and NO actions/setup-go!
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: wheelhouse
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install wheel and run isolated smoke tests (POSIX)
+        if: ${{ !matrix.is_windows }}
+        run: |
+          export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v '/go/bin' | paste -sd ':' -)
+          python -m venv /tmp/clean_venv
+          /tmp/clean_venv/bin/pip install --no-deps wheelhouse/ruspell-*.whl
+          cat > /tmp/verify_wheel.py <<'EOF'
+          import importlib.metadata as md
+          import multiprocessing as mp
+          import os
+          from pathlib import Path
+          import ruspell
+          from ruspell import RuSpell
+
+
+          def _spawn_worker(q):
+              with RuSpell(min_version=ruspell.__version__, strict_version=True) as sp:
+                  q.put(sp.fix_batch(["ghbdtn", "купитьтелефон", "проволка стальная"]))
+
+
+          def main():
+              dist = md.distribution("ruspell")
+              lic_files = [str(p).replace("\\", "/") for p in (dist.files or []) if "licenses/" in str(p).replace("\\", "/")]
+              assert any(p.endswith("/LICENSE") for p in lic_files), f"missing LICENSE in {lic_files}"
+              assert any(p.endswith("/THIRD_PARTY_LICENSES") for p in lic_files), f"missing THIRD_PARTY_LICENSES in {lic_files}"
+              assert any(p.endswith("/model/LICENSE") for p in lic_files), f"missing model/LICENSE in {lic_files}"
+
+              with RuSpell(min_version=ruspell.__version__, strict_version=True) as sp:
+                  assert sp.abi_version == 1
+                  assert sp.library_version == ruspell.__version__
+                  assert sp.package_version == ruspell.__version__
+                  assert len(sp.fingerprint) == 64
+                  assert sp.fix("ghbdtn, купитьтелефон и лампа 60 ват!") == "привет, купить телефон и лампа 60 ватт!"
+                  assert sp.fix("проволка стальная") == "проволока стальная"
+                  assert sp.fix("скороводка антипригарная") == "сковородка антипригарная"
+                  assert sp.fix("пух утинный и бешенно стучит") == "пух утиный и бешено стучит"
+                  assert sp.fix("инфрокрасный теплый пол") == "инфракрасный теплый пол"
+                  assert sp.fix("Иудейская каббала и Йоханнесбург") == "Иудейская каббала и Йоханнесбург"
+                  assert sp.fix('<span>могозин</span>&nbsp;Key.') == '<span>магазин</span>&nbsp;Key.'
+                  assert sp.in_vocab("термовентилятор") is True
+                  assert sp.in_vocab("инфракрасный") is True
+                  assert sp.in_vocab("инфрокрасный") is False
+                  res = sp.check("првиет, мир! 🚀 аккамулятор")
+                  assert len(res.corrections) == 2
+                  assert sp.fix_batch(["ghbdtn", "a\x00b"]) == ["привет", "a\x00b"]
+                  with sp.with_whitelist(["брендикс"]) as wl:
+                      assert wl.fix("товар брендикс") == "товар брендикс"
+                  with sp.with_overrides({"ифон": "айфон"}) as ov:
+                      assert ov.fix("купить ифон") == "купить айфон"
+                  print("Clean POSIX wheel OK:", sp.version_info())
+
+              ctx = mp.get_context("spawn")
+              q = ctx.Queue()
+              p = ctx.Process(target=_spawn_worker, args=(q,))
+              p.start()
+              p.join(timeout=30)
+              assert p.exitcode == 0 and q.get(timeout=5) == ["привет", "купить телефон", "проволока стальная"]
+
+              # Verify os.fork() guard raises RuntimeError cleanly without deadlock
+              if hasattr(os, "fork"):
+                  r_fd, w_fd = os.pipe()
+                  pid = os.fork()
+                  if pid == 0:
+                      try:
+                          with RuSpell() as _:
+                              code = 2
+                      except RuntimeError:
+                          code = 0
+                      except Exception:
+                          code = 3
+                      os.write(w_fd, bytes([code]))
+                      os.close(w_fd)
+                      os._exit(code)
+                  else:
+                      os.close(w_fd)
+                      _, status = os.waitpid(pid, 0)
+                      data = os.read(r_fd, 1)
+                      os.close(r_fd)
+                      assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0 and data == b"\x00"
+
+
+          if __name__ == "__main__":
+              main()
+          EOF
+          (cd /tmp && /tmp/clean_venv/bin/python /tmp/verify_wheel.py)
+
+      - name: Install wheel in Cyrillic path without MinGW/Go in PATH (Windows)
+        if: ${{ matrix.is_windows }}
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $cleanPath = ($env:PATH -split ';' | Where-Object { $_ -and ($_ -notmatch '(?i)(mingw|msys|chocolatey\\bin|strawberry|\\go\\bin)') }) -join ';'
+          $env:PATH = $cleanPath
+          $testRoot = "C:\Temp\тест_ruspell_юникод"
+          if (Test-Path $testRoot) { Remove-Item -Recurse -Force $testRoot }
+          New-Item -ItemType Directory -Force -Path $testRoot | Out-Null
+          $venvDir = "$testRoot\venv"
+          python -m venv $venvDir
+          if ($LASTEXITCODE -ne 0) { throw "python -m venv failed ($LASTEXITCODE)" }
+          $whls = @(Get-ChildItem wheelhouse\ruspell-*.whl)
+          if ($whls.Count -ne 1) { throw "Expected 1 wheel in wheelhouse/, got $($whls.Count)" }
+          $whl = $whls[0].FullName
+          & "$venvDir\Scripts\pip.exe" install --no-deps $whl
+          if ($LASTEXITCODE -ne 0) { throw "pip install wheel failed ($LASTEXITCODE)" }
+          $env:TEST_ROOT = $testRoot
+          @'
+          import concurrent.futures
+          import importlib.metadata as md
+          import multiprocessing as mp
+          import os
+          import pathlib
+          import threading
+          import ruspell
+          from ruspell import RuSpell
+
+
+          def _spawn_worker(q):
+              with RuSpell(min_version=ruspell.__version__, strict_version=True) as sp:
+                  q.put(sp.fix_batch(["ghbdtn", "купитьтелефон", "проволка стальная"]))
+
+
+          def main():
+              dist = md.distribution("ruspell")
+              lic_files = [str(p).replace("\\", "/") for p in (dist.files or []) if "licenses/" in str(p).replace("\\", "/")]
+              assert any(p.endswith("/LICENSE") for p in lic_files), f"missing LICENSE in {lic_files}"
+              assert any(p.endswith("/THIRD_PARTY_LICENSES") for p in lic_files), f"missing THIRD_PARTY_LICENSES in {lic_files}"
+              assert any(p.endswith("/model/LICENSE") for p in lic_files), f"missing model/LICENSE in {lic_files}"
+
+              with RuSpell(min_version=ruspell.__version__, strict_version=True) as sp:
+                  assert sp.abi_version == 1
+                  assert sp.library_version == ruspell.__version__
+                  assert sp.package_version == ruspell.__version__
+                  assert len(sp.fingerprint) == 64
+                  assert sp.fix("ghbdtn, купитьтелефон и лампа 60 ват!") == "привет, купить телефон и лампа 60 ватт!"
+                  assert sp.fix("проволка стальная") == "проволока стальная"
+                  assert sp.fix("инфрокрасный теплый пол") == "инфракрасный теплый пол"
+                  assert sp.fix("Иудейская каббала и Йоханнесбург") == "Иудейская каббала и Йоханнесбург"
+                  assert sp.in_vocab("термовентилятор") is True
+                  for _ in range(200):
+                      assert sp.fix("првиет") == "привет"
+
+                  # Native Win32 FLS stress test across 270 simultaneous threads
+                  raw_lib = sp._lib._lib
+                  take_cstr = sp._lib._take_cstr
+                  raw_handle = sp._handle
+                  n_threads = 270
+                  barrier = threading.Barrier(n_threads)
+                  failures = []
+                  fail_lock = threading.Lock()
+
+                  def fls_worker(idx):
+                      try:
+                          if take_cstr(raw_lib.ruspell_last_error()) != "":
+                              raise AssertionError(f"thread {idx} non-empty initial last_error")
+                          marker = f"win_fls_probe_{idx}_missing.txt"
+                          bad_path = (pathlib.Path(os.environ["TEST_ROOT"]) / marker).as_posix().encode("utf-8")
+                          if raw_lib.ruspell_with_whitelist_file(raw_handle, bad_path, len(bad_path)) != 0:
+                              raise AssertionError(f"thread {idx} expected handle=0")
+                          barrier.wait(timeout=30)
+                          got_err = take_cstr(raw_lib.ruspell_last_error())
+                          if marker not in got_err:
+                              raise AssertionError(f"thread {idx} lost FLS error: {got_err!r}")
+                          if idx % 2 == 0:
+                              assert sp.fix("првиет") == "привет"
+                              assert take_cstr(raw_lib.ruspell_last_error()) == ""
+                      except Exception as exc:
+                          with fail_lock:
+                              failures.append(f"t{idx}: {exc}")
+
+                  threads = [threading.Thread(target=fls_worker, args=(i,)) for i in range(n_threads)]
+                  for t in threads:
+                      t.start()
+                  for t in threads:
+                      t.join(timeout=60)
+                      assert not t.is_alive()
+                  assert not failures, f"Win32 FLS failures: {failures[:5]}"
+
+                  pool = concurrent.futures.ThreadPoolExecutor(max_workers=32)
+                  try:
+                      futs = [pool.submit(lambda: take_cstr(raw_lib.ruspell_last_error())) for _ in range(32)]
+                      for fut in futs:
+                          assert fut.result(timeout=30) == ""
+                  finally:
+                      pool.shutdown(wait=False, cancel_futures=True)
+
+                  tdir = pathlib.Path(os.environ["TEST_ROOT"])
+                  in_tsv = tdir / "вход.tsv"
+                  out_tsv = tdir / "выход.tsv"
+                  in_tsv.write_text("1\tкупитьтелефон\n2\tghbdtn\n", encoding="utf-8")
+                  st = sp.fix_tsv(in_tsv, out_tsv, col=1, workers=2)
+                  assert st["rows"] == 2 and st["changed"] == 2
+                  assert out_tsv.read_text(encoding="utf-8") == "1\tкупить телефон\n2\tпривет\n"
+                  print("Clean Windows Unicode-path wheel OK:", ascii(sp.version_info()))
+
+              ctx = mp.get_context("spawn")
+              q = ctx.Queue()
+              p = ctx.Process(target=_spawn_worker, args=(q,))
+              p.start()
+              p.join(timeout=30)
+              assert p.exitcode == 0 and q.get(timeout=5) == ["привет", "купить телефон", "проволока стальная"]
+
+
+          if __name__ == "__main__":
+              main()
+          '@ | Set-Content -Path C:\Temp\verify_wheel.py -Encoding UTF8
+          Push-Location C:\Temp
+          & "$venvDir\Scripts\python.exe" C:\Temp\verify_wheel.py
+          if ($LASTEXITCODE -ne 0) { Pop-Location; throw "verify_wheel.py failed ($LASTEXITCODE)" }
+          Pop-Location
+
+  publish-testpypi:
+    name: Publish to TestPyPI (OIDC)
+    needs:
+      - build-sdist
+      - verify-wheels
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/ruspell
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: all-dist
+          merge-multiple: true
+
+      - name: Verify exact 6 distribution files & record SHA-256
+        env:
+          PKG_VERSION: ${{ needs.build-sdist.outputs.version }}
+        run: |
+          ls -la all-dist/
+          python3 - <<'EOF'
+          import hashlib, os, re
+          from pathlib import Path
+
+          ver = os.environ["PKG_VERSION"].strip()
+          assert ver, "PKG_VERSION output from build-sdist is empty"
+          dist_dir = Path("all-dist")
+          entries = sorted(dist_dir.iterdir(), key=lambda p: p.name)
+          if any(not p.is_file() or p.is_symlink() for p in entries):
+              raise SystemExit(f"Non-regular entry in all-dist/: {[p.name for p in entries]}")
+          names = [p.name for p in entries]
+          if len(names) != 6:
+              raise SystemExit(f"Expected exactly 6 files in all-dist/, got {len(names)}: {names}")
+
+          expected_sdist = f"ruspell-{ver}.tar.gz"
+          if expected_sdist not in names:
+              raise SystemExit(f"Missing expected sdist {expected_sdist!r} in {names}")
+
+          wheel_re = re.compile(rf"^ruspell-{re.escape(ver)}-py3-none-(.+)\.whl$")
+          required_slots = {"linux_x86_64", "linux_aarch64", "macos_arm64", "macos_x86_64", "win_amd64"}
+          seen_slots = {}
+          for name in names:
+              if name == expected_sdist:
+                  continue
+              m = wheel_re.match(name)
+              if not m:
+                  raise SystemExit(f"Unexpected artifact name/version/tag in all-dist/: {name!r}")
+              plat = m.group(1)
+              segs = plat.split(".")
+              if "manylinux_2_28_x86_64" in segs and all(re.match(r"^manylinux.+_x86_64$", s) for s in segs):
+                  slot = "linux_x86_64"
+              elif "manylinux_2_28_aarch64" in segs and all(re.match(r"^manylinux.+_aarch64$", s) for s in segs):
+                  slot = "linux_aarch64"
+              elif plat == "macosx_11_0_arm64":
+                  slot = "macos_arm64"
+              elif plat == "macosx_11_0_x86_64":
+                  slot = "macos_x86_64"
+              elif plat == "win_amd64":
+                  slot = "win_amd64"
+              else:
+                  raise SystemExit(f"Unexpected wheel platform tag {plat!r} in {name!r}")
+              if slot in seen_slots:
+                  raise SystemExit(f"Duplicate wheel for slot {slot!r}: {seen_slots[slot]!r} and {name!r}")
+              seen_slots[slot] = name
+
+          if set(seen_slots) != required_slots:
+              raise SystemExit(f"Missing platform slots: {sorted(required_slots - set(seen_slots))}")
+
+          lines = []
+          for p in entries:
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {p.name}")
+          Path("SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print("Verified exact 6 artifacts (1 sdist + 5 platform wheels):")
+          print("\n".join(lines))
+          EOF
+
+      - name: Publish to TestPyPI via OIDC
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: all-dist/
+          skip-existing: true
+
+      - name: Verify TestPyPI SHA-256 digests match built artifacts
+        env:
+          PKG_VERSION: ${{ needs.build-sdist.outputs.version }}
+        run: |
+          python3 - <<'EOF'
+          import json, os, time, urllib.request
+          from pathlib import Path
+
+          ver = os.environ["PKG_VERSION"].strip()
+          expected = {}
+          for line in Path("SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+              digest, fname = line.split("  ", 1)
+              expected[fname] = digest
+
+          url = f"https://test.pypi.org/pypi/ruspell/{ver}/json"
+          last_err = None
+          for attempt in range(1, 7):
+              try:
+                  with urllib.request.urlopen(url, timeout=15) as resp:
+                      data = json.loads(resp.read().decode("utf-8"))
+                  remote = {u["filename"]: u["digests"]["sha256"] for u in data.get("urls", [])}
+                  missing = [f for f in expected if f not in remote]
+                  mismatched = [
+                      (f, expected[f], remote[f])
+                      for f in expected
+                      if f in remote and remote[f] != expected[f]
+                  ]
+                  if mismatched:
+                      raise SystemExit(
+                          f"TestPyPI SHA-256 mismatch (stale existing release under {ver}?): {mismatched}"
+                      )
+                  if not missing:
+                      print(f"TestPyPI SHA-256 verified for all {len(expected)} files on attempt {attempt}.")
+                      raise SystemExit(0)
+                  last_err = f"Waiting for TestPyPI files: {missing}"
+              except SystemExit:
+                  raise
+              except Exception as exc:
+                  last_err = f"{type(exc).__name__}: {exc}"
+              time.sleep(10)
+          raise SystemExit(f"Failed to verify all 6 TestPyPI digests at {url}: {last_err}")
+          EOF
+
+  publish-pypi:
+    name: Publish to PyPI (OIDC)
+    needs:
+      - build-sdist
+      - verify-wheels
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi' && github.ref_type == 'tag')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/ruspell
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: all-dist
+          merge-multiple: true
+
+      - name: Verify exact 6 distribution files & record SHA-256
+        env:
+          PKG_VERSION: ${{ needs.build-sdist.outputs.version }}
+        run: |
+          ls -la all-dist/
+          python3 - <<'EOF'
+          import hashlib, os, re
+          from pathlib import Path
+
+          ver = os.environ["PKG_VERSION"].strip()
+          assert ver, "PKG_VERSION output from build-sdist is empty"
+          dist_dir = Path("all-dist")
+          entries = sorted(dist_dir.iterdir(), key=lambda p: p.name)
+          if any(not p.is_file() or p.is_symlink() for p in entries):
+              raise SystemExit(f"Non-regular entry in all-dist/: {[p.name for p in entries]}")
+          names = [p.name for p in entries]
+          if len(names) != 6:
+              raise SystemExit(f"Expected exactly 6 files in all-dist/, got {len(names)}: {names}")
+
+          expected_sdist = f"ruspell-{ver}.tar.gz"
+          if expected_sdist not in names:
+              raise SystemExit(f"Missing expected sdist {expected_sdist!r} in {names}")
+
+          wheel_re = re.compile(rf"^ruspell-{re.escape(ver)}-py3-none-(.+)\.whl$")
+          required_slots = {"linux_x86_64", "linux_aarch64", "macos_arm64", "macos_x86_64", "win_amd64"}
+          seen_slots = {}
+          for name in names:
+              if name == expected_sdist:
+                  continue
+              m = wheel_re.match(name)
+              if not m:
+                  raise SystemExit(f"Unexpected artifact name/version/tag in all-dist/: {name!r}")
+              plat = m.group(1)
+              segs = plat.split(".")
+              if "manylinux_2_28_x86_64" in segs and all(re.match(r"^manylinux.+_x86_64$", s) for s in segs):
+                  slot = "linux_x86_64"
+              elif "manylinux_2_28_aarch64" in segs and all(re.match(r"^manylinux.+_aarch64$", s) for s in segs):
+                  slot = "linux_aarch64"
+              elif plat == "macosx_11_0_arm64":
+                  slot = "macos_arm64"
+              elif plat == "macosx_11_0_x86_64":
+                  slot = "macos_x86_64"
+              elif plat == "win_amd64":
+                  slot = "win_amd64"
+              else:
+                  raise SystemExit(f"Unexpected wheel platform tag {plat!r} in {name!r}")
+              if slot in seen_slots:
+                  raise SystemExit(f"Duplicate wheel for slot {slot!r}: {seen_slots[slot]!r} and {name!r}")
+              seen_slots[slot] = name
+
+          if set(seen_slots) != required_slots:
+              raise SystemExit(f"Missing platform slots: {sorted(required_slots - set(seen_slots))}")
+
+          lines = []
+          for p in entries:
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {p.name}")
+          Path("SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print("Verified exact 6 artifacts (1 sdist + 5 platform wheels):")
+          print("\n".join(lines))
+          EOF
+
+      - name: Publish to PyPI via OIDC
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: all-dist/
+          skip-existing: false

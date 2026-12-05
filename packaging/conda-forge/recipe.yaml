@@ -1,0 +1,83 @@
+# conda-forge recipe (rattler-build v1 format) for ruspell
+# Submit via PR to https://github.com/conda-forge/staged-recipes
+# (replace source.sha256 with the PyPI sdist SHA-256 of the published release).
+schema_version: 1
+
+context:
+  name: ruspell
+  version: "0.5.0"
+
+package:
+  name: ${{ name|lower }}
+  version: ${{ version }}
+
+source:
+  url: https://pypi.org/packages/source/${{ name[0] }}/${{ name }}/${{ name }}-${{ version }}.tar.gz
+  sha256: REPLACE_WITH_PYPI_SDIST_SHA256
+
+build:
+  number: 0
+  script:
+    - if: unix
+      then:
+        - export CGO_ENABLED=1
+        - '"$PYTHON" -m pip install . -vv --no-deps --no-build-isolation'
+    - if: win
+      then:
+        - set CGO_ENABLED=1
+        - '"%PYTHON%" -m pip install . -vv --no-deps --no-build-isolation'
+
+requirements:
+  build:
+    - if: build_platform != target_platform
+      then:
+        - python
+        - cross-python_${{ target_platform }}
+        - setuptools >=77.0.3
+        - wheel
+    - if: unix
+      then:
+        - ${{ compiler('c') }}
+        - ${{ stdlib('c') }}
+    - if: win
+      then:
+        - ${{ compiler('m2w64_c') }}
+        - ${{ stdlib('m2w64_c') }}
+    - ${{ compiler('go-cgo') }}
+  host:
+    - python
+    - pip
+    - setuptools >=77.0.3
+    - wheel
+  run:
+    - python
+
+tests:
+  - python:
+      imports:
+        - ruspell
+      pip_check: true
+  - script:
+      # Pure-ASCII Unicode escapes keep the smoke test immune to Windows cmd.exe codepage issues.
+      - python -c "from ruspell import RuSpell; sp = RuSpell(strict_version=True); assert sp.abi_version == 1; assert sp.fix_layout('ghbdtn vbh') == '\u043f\u0440\u0438\u0432\u0435\u0442 \u043c\u0438\u0440'; assert sp.fix('\u043f\u0440\u043e\u0432\u043e\u043b\u043a\u0430 \u0441\u0442\u0430\u043b\u044c\u043d\u0430\u044f') == '\u043f\u0440\u043e\u0432\u043e\u043b\u043e\u043a\u0430 \u0441\u0442\u0430\u043b\u044c\u043d\u0430\u044f'; assert sp.fix('\u0438\u043d\u0444\u0440\u043e\u043a\u0440\u0430\u0441\u043d\u044b\u0439 \u043f\u043e\u043b') == '\u0438\u043d\u0444\u0440\u0430\u043a\u0440\u0430\u0441\u043d\u044b\u0439 \u043f\u043e\u043b'; assert sp.in_vocab('\u0442\u0435\u0440\u043c\u043e\u0432\u0435\u043d\u0442\u0438\u043b\u044f\u0442\u043e\u0440') is True; sp.close()"
+
+about:
+  homepage: https://rulemma.ru/
+  repository: https://github.com/DimaKorshikov/ruspeller
+  documentation: https://rulemma.ru/docs/
+  summary: Fast Zero-Harm Russian spellchecker, keyboard layout fixer, and word split/merge engine (rulemma.ru ecosystem)
+  description: |
+    ruspell is a fast, precision-first (Zero-Harm) Russian spellchecker, EN<->RU keyboard
+    layout fixer, and word split/merge engine written in pure Go stdlib with zero-dependency
+    native Python bindings (ctypes -> libruspell shared library).
+    Bundles a compact 4-layer quantized Russian frequency/bigram model (4.83 MiB on disk).
+    Part of the open Russian NLP ecosystem https://rulemma.ru/ (online tools: https://rulemma.ru/tools/, HTTP API: https://rulemma.ru/api/).
+  license: MIT AND BSD-3-Clause AND CC-BY-SA-3.0 AND Unicode-3.0
+  license_file:
+    - LICENSE
+    - THIRD_PARTY_LICENSES
+    - model/LICENSE
+
+extra:
+  recipe-maintainers:
+    - DimaKorshikov

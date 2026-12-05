@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "model_version": "2026.12.5",
+  "model_version": "2026.12.6",
   "engine_min_version": "0.2.0",
   "files": {
     "unigrams": "unigrams.tsv.gz",
@@ -9,12 +9,12 @@
   },
   "counts": {
     "unigrams": 65000,
-    "valid_words": 2999250,
+    "valid_words": 2999372,
     "bigrams": 500000
   },
   "sha256": {
-    "unigrams.tsv.gz": "c1be6361db83823217c3ce1fde25b74a0b1aa2068de8bccbb3b2016b499d0576",
-    "valid_words.fc.gz": "f22b15e824d23fa99f81553b281626678505c72892f2a905d453988c244a4565",
+    "unigrams.tsv.gz": "e5314fbdaf6ab9e8c0010e1d67ead563f5a000e214d77e6c6e27f47fba60cbab",
+    "valid_words.fc.gz": "24638f36d3b046c9378b556a4bea5ed4a477affdbca6f83b7f91f69e9342f8ec",
     "bigrams.tsv.gz": "ff5ee4c359ce85fb783f497a4d63777ca7137302cf5b85afc80abd27cb50fa66"
   },
   "provenance": {
@@ -38,7 +38,7 @@
       },
       {
         "name": "rulemma curated modern Russian 2018-2026 lexicon",
-        "version": "2026.12.6",
+        "version": "2026.12.7",
         "license": "MIT",
         "url": "https://github.com/DimaKorshikov/rulemma",
         "transformations": "Added clean modern technical and everyday Russian inflected forms"
@@ -52,7 +52,7 @@
       },
       {
         "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
-        "version": "2026.12.5",
+        "version": "2026.12.6",
         "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
         "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid"
       }
@@ -128,7 +128,7 @@
       ]
     },
     "valid_words_encoding": "front-coded-v1 (gzip-9)",
-    "anti_typo_check": "verified 0/30 forbidden typos present; 33/33 required valid forms present",
+    "anti_typo_check": "verified 0/31 forbidden typos present; 33/33 required valid forms present",
     "max_unigrams": 65000,
     "max_bigrams": 500000,
     "min_valid_count": 2

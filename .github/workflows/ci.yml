@@ -45,8 +45,8 @@ jobs:
       - name: Build WASM profiles (thin & core)
         run: make build-wasm
 
-      - name: Upgrade setuptools for PEP 639 packaging test
-        run: python3 -m pip install --quiet --upgrade "setuptools>=77"
+      - name: Upgrade setuptools & install PyYAML for PEP 639 packaging and workflow tests
+        run: python3 -m pip install --quiet --upgrade "setuptools>=77" PyYAML
 
       - name: Run Python API (fork/spawn/NUL), packaging (sdist->wheel), WASM, manifest & example integration tests
         run: make test-examples

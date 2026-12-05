@@ -283,6 +283,17 @@ class build_py(_build_py):
         plat_override = os.environ.get("RUSPELL_PLAT_NAME")
         host_os, host_arch = host_platform()
         target_os, required_arches = target_platforms_from_plat(plat_override)
+        # Support cross-architecture CGO builds (e.g. conda-forge osx-64 -> osx-arm64)
+        # when GOARCH is set explicitly without RUSPELL_PLAT_NAME/RUSPELL_PREBUILT_LIB.
+        goarch_env = os.environ.get("GOARCH", "").strip()
+        cross_go_build = (
+            not plat_override
+            and not os.environ.get("RUSPELL_PREBUILT_LIB")
+            and bool(goarch_env)
+            and normalize_arch(goarch_env) != host_arch
+        )
+        if cross_go_build:
+            required_arches = {normalize_arch(goarch_env)}
         lib_name = shared_lib_name(target_os)
         go_bin = find_go_binary()
         target_pkg_dir = PKG_DIR if self.editable_mode else (Path(self.build_lib) / "ruspell")
@@ -302,7 +313,7 @@ class build_py(_build_py):
             validate_prebuilt_binary(prebuilt_path, target_os, required_arches)
             if prebuilt_path.resolve() != out_lib.resolve():
                 shutil.copy2(prebuilt_path, out_lib)
-        elif target_os != host_os or required_arches != {host_arch}:
+        elif not cross_go_build and (target_os != host_os or required_arches != {host_arch}):
             raise RuntimeError(
                 f"RUSPELL_PLAT_NAME={plat_override!r} targets {target_os}/{sorted(required_arches)}, "
                 f"which differs from host {host_os}/{host_arch}. "
@@ -312,6 +323,8 @@ class build_py(_build_py):
             # On Windows (win_amd64), statically link libgcc into ruspell.dll so the wheel
             # runs cleanly without MinGW/MSYS runtime DLLs on PATH.
             ldflags = '-s -w -extldflags "-static-libgcc"' if target_os == "Windows" else "-s -w"
+            build_env = os.environ.copy()
+            build_env["CGO_ENABLED"] = "1"
             subprocess.check_call(
                 [
                     go_bin,
@@ -325,6 +338,7 @@ class build_py(_build_py):
                     "./capi",
                 ],
                 cwd=str(ROOT),
+                env=build_env,
             )
             hdr = out_lib.with_suffix(".h")
             if hdr.exists():

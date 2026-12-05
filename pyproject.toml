@@ -1,12 +1,12 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "ruspell"
-version = "0.4.5"
-description = "Быстрый корректор русских опечаток, склеек и раскладки клавиатуры по принципу «не навреди» на Go с нативными Python-биндингами (0 зависимостей)"
-readme = "README.md"
+version = "0.5.0"
+description = "Быстрый корректор русских опечаток, склеек и раскладки клавиатуры по принципу «не навреди» (Go + Python, 0 зависимостей) — часть экосистемы rulemma.ru"
+readme = {file = "README.md", content-type = "text/markdown"}
 license = "MIT AND BSD-3-Clause AND CC-BY-SA-3.0 AND Unicode-3.0"
 license-files = ["LICENSE", "THIRD_PARTY_LICENSES", "model/LICENSE"]
 requires-python = ">=3.9"
@@ -25,12 +25,20 @@ classifiers = [
   "Operating System :: Microsoft :: Windows",
   "Programming Language :: Go",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Text Processing :: Linguistic",
 ]
 
 [project.urls]
 Homepage = "https://rulemma.ru/"
+"Online Tools" = "https://rulemma.ru/tools/"
+"HTTP API" = "https://rulemma.ru/api/"
 Repository = "https://github.com/DimaKorshikov/ruspeller"
+Documentation = "https://pkg.go.dev/github.com/DimaKorshikov/ruspeller"
 Changelog = "https://github.com/DimaKorshikov/ruspeller/blob/main/CHANGELOG.md"
 Issues = "https://github.com/DimaKorshikov/ruspeller/issues"
 
