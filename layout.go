@@ -83,13 +83,14 @@ func ConvertRUToEN(s string) string {
 
 // layoutDecision holds the result of evaluating one token for EN->RU layout conversion.
 type layoutDecision struct {
-	convert           bool
-	strong            bool // high confidence without sentence context
-	ambiguous         bool // short/borderline token convertible only in EN->RU sentence context
-	trailingPunctOnly bool // converted only via trailing sentence punct ('.', ',', ';', ':') with no internal QWERTY punct
-	trimmedEnd        int  // byte length within tok.Text that is actually converted (keeps trailing real punct)
-	converted         string
-	confidence        float64
+	convert              bool
+	strong               bool // high confidence without sentence context
+	ambiguous            bool // short/borderline token convertible only in EN->RU sentence context
+	trailingPunctOnly    bool // converted only via trailing sentence punct ('.', ',', ';', ':') with no internal QWERTY punct
+	enPlausibleCollision bool // pure-ASCII English-plausible token (has EN vowel, no QWERTY punct) matching a Russian word
+	trimmedEnd           int  // byte length within tok.Text that is actually converted (keeps trailing real punct)
+	converted            string
+	confidence           float64
 }
 
 // evaluateLayoutToken evaluates whether an ASCII token was typed in wrong QWERTY layout.
@@ -474,19 +475,13 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 		if isAllUpperLetters(raw) {
 			ru = strings.ToUpper(ru)
 		}
+		// Zero-Harm invariant: converting any ASCII punctuation key into a Cyrillic letter
+		// requires a verified known Russian word (loaded dictionary when model != nil, or
+		// built-in commonRussianLayoutWords when model == nil). Unknown OOV outputs such as
+		// `"Greige`, `<str`, `nbsp;The`, `result.jpg"`, `o'stin`, `b.well`, `dr.joys` return
+		// an empty decision (never ambiguous, so adjacent EN->RU tokens cannot promote them).
 		if ruKnown {
 			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.99}
-		}
-		// Defense-in-depth for truncated custom XML/HTML opening tags ("<mywidget")
-		// without breaking no-model QWERTY layout words like "<fyr" ("Банк", enBigram=0.0).
-		if raw[0] == '<' && len(raw) >= 4 {
-			body := strings.ToLower(strings.TrimRight(raw[1:], ".,;:"))
-			if looksLikeEnglishOrBrand(body) && englishBigramPlausibility(body) >= 0.50 {
-				return layoutDecision{}
-			}
-		}
-		if len(ruRunes) >= 3 && hasRussianVowel(ruRunes) && russianBigramPlausibility(ruRunes) >= 0.55 {
-			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.93}
 		}
 		return layoutDecision{}
 	}
@@ -504,13 +499,19 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 		if len(lowASCII) == 3 && !isHighFreqLayoutRussian(ruNorm, model) {
 			return layoutDecision{ambiguous: true, converted: ru, confidence: 0.74}
 		}
-		// Guard standalone 4-letter vowelless Latin tech identifiers (e.g. "Fctl" -> obscure "Асед"):
-		// when a model is loaded, require the mapped 4-letter Russian word to appear in the frequency
-		// unigram table (or core layout words), not a freq=0 archaic/name valid_words collision.
-		if len(lowASCII) == 4 && enVowels == 0 && model != nil && model.words != nil {
+		// Guard standalone 4-letter Latin tokens (both vowelless tech identifiers like "Fctl" -> "Асед"
+		// and vowel-bearing English-plausible tokens/brands like "nerf" -> "тука"): when a model is
+		// loaded, require the mapped 4-letter Russian word to appear in the frequency unigram table
+		// (or core layout words), not a freq=0 archaic/name valid_words collision.
+		if len(lowASCII) == 4 && (enVowels == 0 || enPlausible) && model != nil && model.words != nil {
 			if _, ok := commonRussianLayoutWords[ruNorm]; !ok {
 				if id, _, ok := model.words.lookup(ruNorm); !ok || id == 0 {
-					return layoutDecision{ambiguous: true, converted: ru, confidence: 0.74}
+					return layoutDecision{
+						ambiguous:            true,
+						enPlausibleCollision: enPlausible && enVowels > 0,
+						converted:            ru,
+						confidence:           0.74,
+					}
 				}
 			}
 		}
@@ -519,18 +520,18 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 		if enVowels == 0 || !enPlausible {
 			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.98}
 		}
-		// If raw ASCII has English vowels (e.g. "ntktajy" -> "телефон", "vjcrdf" -> "москва",
-		// "regbnm" -> "купить", "gjlrk.xbnm"), compare bigram plausibility sharply!
+		// If raw ASCII has English vowels AND plausible English/brand phonotactics (e.g. "keys" -> "луны"),
+		// mark enPlausibleCollision so clause-level Latin neighbors cancel false phrase-internal flips.
 		if ruBigramScore >= 0.65 && enBigramScore < 0.40 {
-			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.95}
+			return layoutDecision{convert: true, strong: true, enPlausibleCollision: true, converted: ru, confidence: 0.95}
 		}
-		// Borderline collision (e.g., short 3-letter word that looks plausible in both)
+		// Borderline collision (e.g., short 4+ letter word that looks plausible in both)
 		if len(lowASCII) >= 4 && ruBigramScore > enBigramScore+0.25 {
-			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.88}
+			return layoutDecision{convert: true, strong: true, enPlausibleCollision: true, converted: ru, confidence: 0.88}
 		}
 		// Could still be converted in strong EN->RU sentence context
 		if ruBigramScore > enBigramScore {
-			return layoutDecision{ambiguous: true, converted: ru, confidence: 0.75}
+			return layoutDecision{ambiguous: true, enPlausibleCollision: true, converted: ru, confidence: 0.75}
 		}
 		return layoutDecision{}
 	}
@@ -663,6 +664,15 @@ func passesRussianPhonotactics(rs []rune) bool {
 		}
 		// "s"->"ы" followed by impossible clusters (ыф, ыш, ыщ, ыь, ыэ)
 		if prev == 'ы' && (r == 'ф' || r == 'щ' || r == 'э' || r == 'ы' || r == 'ь' || r == 'ъ') {
+			return false
+		}
+		// 'ы' never follows a Russian vowel, soft/hard sign, or 'й' (0/65k unigrams;
+		// blocks EN->RU artifacts like "nbsp;The"->"тиызжеру", "result.jpg"->"куыгде", "o'stin"->"щэыешт").
+		if r == 'ы' && (isRussianVowel(prev) || prev == 'ь' || prev == 'ъ' || prev == 'й') {
+			return false
+		}
+		// 'э' never follows 'щ', 'ц', 'ь', 'ъ', or 'й' (0/65k unigrams; blocks "o'stin"->"щэыешт").
+		if r == 'э' && (prev == 'щ' || prev == 'ц' || prev == 'ь' || prev == 'ъ' || prev == 'й') {
 			return false
 		}
 	}
@@ -917,6 +927,7 @@ var commonRussianLayoutWords = makeWordSet(`
 	также пока через после перед между около вокруг вместе рядом быстро много мало больше меньше
 	лучше хуже совсем почти вроде типа конечно наверное возможно точно прямо сразу снова опять
 	теперь тогда сюда туда домой дома улице городе стране мире стоит
+	банк экран набор обувь мебель небо песню меню решаю
 `)
 
 // protectedLatinWords protects frequent English words, tech terms, and global brands

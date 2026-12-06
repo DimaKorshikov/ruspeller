@@ -669,7 +669,158 @@ func tokenizeWithStats(text string) ([]token, int) {
 		emitSegmentCore(chunkStart, chunkEnd, tStart, tEnd)
 	}
 
+	stripPairedOuterQuotes(text, tokens)
 	return tokens, htmlState.dtdSteps
+}
+
+// isQuoteLeftCloseRune reports whether r immediately before '"' indicates a closing quote.
+func isQuoteLeftCloseRune(r rune) bool {
+	if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return true
+	}
+	switch r {
+	case '.', ',', ';', ':', '!', '?', '…', ')', ']', '}', '»', '”', '+':
+		return true
+	}
+	return false
+}
+
+// isQuoteRightOpenRune reports whether r immediately after '"' indicates an opening quote.
+func isQuoteRightOpenRune(r rune) bool {
+	if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return true
+	}
+	switch r {
+	case '(', '[', '{', '«', '„', '“', '#', '@':
+		return true
+	}
+	return false
+}
+
+// trailingQuoteCut returns the byte index of a closing '"' at the end of a tokWord
+// (optionally followed only by trailing sentence punctuation [.,;:]), or -1 if absent.
+func trailingQuoteCut(s string) int {
+	end := len(s)
+	for end > 0 {
+		b := s[end-1]
+		if b == '.' || b == ',' || b == ';' || b == ':' {
+			end--
+		} else {
+			break
+		}
+	}
+	if end >= 2 && s[end-1] == '"' {
+		return end - 1
+	}
+	return -1
+}
+
+func reclassifyAfterQuoteStrip(tok *token) {
+	if tok.Kind != tokWord || len(tok.Text) == 0 {
+		return
+	}
+	if isEmailToken(tok.Text) {
+		tok.Kind = tokEmail
+	} else if isURLToken(tok.Text) {
+		tok.Kind = tokURL
+	}
+}
+
+// stripPairedOuterQuotes strips matching outer straight '"' pairs spanning multiple tokens
+// on the same line (e.g. `"ghbdtn vbh"`, `"vbh ghbdtn"`, `"ghbdtn, vbh!"`, `08 "Greige topaz"`)
+// in a single linear O(N) pass, while keeping genuinely unpaired leading '"' on pure-ASCII
+// QWERTY tokens such as `"nj` ("Это") / `"rhfy` ("Экран") and skipping tokTag/tokURL/tokEmail spans.
+func stripPairedOuterQuotes(text string, tokens []token) {
+	if len(tokens) == 0 || strings.IndexByte(text, '"') < 0 {
+		return
+	}
+	// Stack entries: token index >= 0 for a tokWord whose leading '"' may be stripped,
+	// or -1 for an opening '"' already residing in a non-markup gap (e.g. `"слово"`).
+	var openStack []int
+	stripOpener := func(openIdx int) {
+		if openIdx < 0 {
+			return
+		}
+		ot := &tokens[openIdx]
+		if ot.Kind == tokWord && len(ot.Text) > 1 && ot.Text[0] == '"' {
+			ot.ByteStart++
+			ot.RunePos++
+			ot.Col++
+			ot.RuneLen--
+			ot.Text = text[ot.ByteStart:ot.ByteEnd]
+			reclassifyAfterQuoteStrip(ot)
+		}
+	}
+	scanGap := func(from, to int) {
+		for p := from; p < to; p++ {
+			c := text[p]
+			if c == '\n' || c == '\r' {
+				openStack = openStack[:0]
+				continue
+			}
+			if c != '"' {
+				continue
+			}
+			leftClose := false
+			if p > 0 {
+				lr, _ := utf8.DecodeLastRuneInString(text[:p])
+				leftClose = isQuoteLeftCloseRune(lr)
+			}
+			rightOpen := false
+			if p+1 < len(text) {
+				rr, _ := utf8.DecodeRuneInString(text[p+1:])
+				rightOpen = isQuoteRightOpenRune(rr)
+			}
+			switch {
+			case rightOpen && !leftClose:
+				openStack = append(openStack, -1)
+			case leftClose && !rightOpen:
+				if len(openStack) > 0 {
+					top := openStack[len(openStack)-1]
+					openStack = openStack[:len(openStack)-1]
+					stripOpener(top)
+				}
+			}
+		}
+	}
+
+	prevEnd := 0
+	for i := range tokens {
+		tok := &tokens[i]
+		if tok.ByteStart > prevEnd {
+			scanGap(prevEnd, tok.ByteStart)
+		}
+		prevEnd = tok.ByteEnd
+		// Reset per-line quote pairing if a protected multiline span (e.g. HTML comment/tag
+		// "<!-- x\ny -->" or RFC 5322 folded email) contains a newline, without scanning its quotes.
+		if strings.ContainsAny(tok.Text, "\n\r") {
+			openStack = openStack[:0]
+		}
+		if tok.Kind != tokWord || len(tok.Text) <= 1 {
+			continue
+		}
+		// Any token that starts with '"' (and was not already stripped as a single-token `"..."`)
+		// pushes an opener candidate onto the per-line stack.
+		if tok.Text[0] == '"' {
+			openStack = append(openStack, i)
+		}
+		if qCut := trailingQuoteCut(tok.Text); qCut > 0 && len(openStack) > 0 {
+			top := openStack[len(openStack)-1]
+			openStack = openStack[:len(openStack)-1]
+			stripOpener(top)
+			// Recompute cut relative to tok.Text in case top == i (stripped leading '"').
+			if qCut2 := trailingQuoteCut(tok.Text); qCut2 > 0 {
+				removed := len(tok.Text) - qCut2 // all ASCII ('"' and optional [.,;:])
+				tok.ByteEnd -= removed
+				tok.RuneLen -= removed
+				tok.Text = text[tok.ByteStart:tok.ByteEnd]
+				reclassifyAfterQuoteStrip(tok)
+			}
+		}
+	}
+	if prevEnd < len(text) {
+		scanGap(prevEnd, len(text))
+	}
 }
 
 func makeToken(text string, bStart, bEnd, rPos, row, col int, kind tokenKind) token {
@@ -811,6 +962,7 @@ func trimOuterSentencePunct(text string, start, end int) (int, int) {
 				if prevBeforePunct == ')' || prevBeforePunct == '»' || prevBeforePunct == '”' ||
 					getHasCyr() ||
 					(coreEnd-start >= 2 && text[start] == '"' && text[coreEnd-1] == '"') ||
+					(coreEnd-start >= 2 && text[coreEnd-1] == '"' && (isEmailCore(start, coreEnd-1) || isURLToken(text[start:coreEnd-1]))) ||
 					isEmailCore(start, coreEnd) ||
 					isURLToken(text[start:coreEnd]) {
 					end = coreEnd
@@ -840,6 +992,15 @@ func trimOuterSentencePunct(text string, start, end int) (int, int) {
 			}
 			if start < end && text[end-1] == '"' && getHasCyr() {
 				end--
+			}
+			// Strip an unpaired outer '"' strictly when the remaining core is a recognized URL/filename
+			// or email (e.g. `result.jpg"` -> tokURL `result.jpg`, `"result.jpg` -> tokURL `result.jpg`),
+			// without disturbing quoted-local emails (`"ghbdtn"@example.com`) or QWERTY tokens (`"nj`).
+			if end-start >= 2 && text[end-1] == '"' && (isEmailCore(start, end-1) || isURLToken(text[start:end-1])) {
+				end--
+			}
+			if end-start >= 2 && text[start] == '"' && (isEmailCore(start+1, end) || isURLToken(text[start+1:end])) {
+				start++
 			}
 		}
 		if start == prevStart && end == prevEnd {

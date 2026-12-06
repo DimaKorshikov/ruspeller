@@ -74,11 +74,20 @@ def _make_release_fixture(dst: Path, target_version: str) -> dict:
         results_data["ablation"][-1]["label"] = (
             f"5. + Контекстная правка редких слов (полный ruspell {target_version})"
         )
-    d4 = (results_data.get("v040_supplementary") or {}).get("verified_4domain_eval_summary")
-    if isinstance(d4, dict):
-        d4["eval_version"] = target_version
-        if d4.get("results"):
-            d4["results"][0]["model"] = f"ruspell {target_version} (Safe, Go)"
+    supp = results_data.get("v040_supplementary")
+    if isinstance(supp, dict):
+        supp["version"] = target_version
+        for blk_key in ("python_batch_50k_lines", "wasm_browser_profiles"):
+            blk = supp.get(blk_key)
+            if isinstance(blk, dict):
+                blk["eval_version"] = target_version
+                blk["model_version"] = "2099.01.1"
+        d4 = supp.get("verified_4domain_eval_summary")
+        if isinstance(d4, dict):
+            d4["eval_version"] = target_version
+            d4["model_version"] = "2099.01.1"
+            if d4.get("results"):
+                d4["results"][0]["model"] = f"ruspell {target_version} (Safe, Go)"
 
     (dst / "benchmarks/results.json").write_text(
         json.dumps(results_data, ensure_ascii=False, indent=2) + "\n",
@@ -389,6 +398,88 @@ class TestReleaseCheckInfographicsAndVersions(unittest.TestCase):
             self.assertIn("02_python_bindings_and_batch.ipynb missing H1 heading", joined)
             self.assertIn("02_python_bindings_and_batch.ipynb reads RELEASE_TAG before assignment", joined)
             self.assertIn("packaging/conda-forge/README.md has stale PyPI JSON URL version '0.4.3'", joined)
+
+    def test_supplementary_python_batch_and_wasm_stale_versions_fail(self) -> None:
+        for field_path, tamper_fn, expected_msg in (
+            (
+                "supp_version",
+                lambda s: s.__setitem__("version", "0.4.0"),
+                "v040_supplementary.version='0.4.0' != '0.5.1'",
+            ),
+            (
+                "py_eval_ver",
+                lambda s: s["python_batch_50k_lines"].__setitem__("eval_version", "0.4.0"),
+                "python_batch_50k_lines.eval_version='0.4.0' != '0.5.1'",
+            ),
+            (
+                "py_model_ver",
+                lambda s: s["python_batch_50k_lines"].__setitem__("model_version", "2026.12.1"),
+                "python_batch_50k_lines.model_version='2026.12.1' != '2099.01.1'",
+            ),
+            (
+                "wasm_eval_ver",
+                lambda s: s["wasm_browser_profiles"].__setitem__("eval_version", "0.4.0"),
+                "wasm_browser_profiles.eval_version='0.4.0' != '0.5.1'",
+            ),
+            (
+                "wasm_model_ver",
+                lambda s: s["wasm_browser_profiles"].__setitem__("model_version", "2026.12.1"),
+                "wasm_browser_profiles.model_version='2026.12.1' != '2099.01.1'",
+            ),
+            (
+                "d4_model_ver",
+                lambda s: s["verified_4domain_eval_summary"].__setitem__("model_version", "2026.12.1"),
+                "verified_4domain_eval_summary.model_version='2026.12.1' != '2099.01.1'",
+            ),
+            (
+                "missing_d4",
+                lambda s: s.pop("verified_4domain_eval_summary", None),
+                "v040_supplementary missing 'verified_4domain_eval_summary'",
+            ),
+            (
+                "missing_py_batch",
+                lambda s: s.pop("python_batch_50k_lines", None),
+                "v040_supplementary missing 'python_batch_50k_lines'",
+            ),
+            (
+                "missing_wasm",
+                lambda s: s.pop("wasm_browser_profiles", None),
+                "v040_supplementary missing 'wasm_browser_profiles'",
+            ),
+            (
+                "empty_d4_results",
+                lambda s: s["verified_4domain_eval_summary"].__setitem__("results", []),
+                "verified_4domain_eval_summary top row None != ruspell 0.5.1",
+            ),
+        ):
+            with tempfile.TemporaryDirectory(prefix=f"ruspell_rc_{field_path}_") as td:
+                root = Path(td)
+                data = _make_release_fixture(root, "0.5.1")
+                tamper_fn(data["v040_supplementary"])
+                (root / "benchmarks/results.json").write_text(
+                    json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+                )
+                cm = _load_module(f"_rc_cm_{field_path}", root / "benchmarks/compare_models.py")
+                (root / "benchmarks/RESULTS.md").write_bytes(cm.render_results_md(data).encode("utf-8"))
+                errors: list[str] = []
+                notes: list[str] = []
+                self.rc.check_benchmarks_sync("0.5.1", True, errors, notes, root=root)
+                self.assertIn(expected_msg, "\n".join(errors), field_path)
+
+        # Removing the entire v040_supplementary object (even with re-rendered RESULTS.md) MUST fail!
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_missing_supp_") as td:
+            root = Path(td)
+            data = _make_release_fixture(root, "0.5.1")
+            data.pop("v040_supplementary", None)
+            (root / "benchmarks/results.json").write_text(
+                json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            cm = _load_module("_rc_cm_missing_supp", root / "benchmarks/compare_models.py")
+            (root / "benchmarks/RESULTS.md").write_bytes(cm.render_results_md(data).encode("utf-8"))
+            errors = []
+            notes = []
+            self.rc.check_benchmarks_sync("0.5.1", True, errors, notes, root=root)
+            self.assertIn("missing non-empty 'v040_supplementary'", "\n".join(errors))
 
 
 if __name__ == "__main__":

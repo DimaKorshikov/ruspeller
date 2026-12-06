@@ -854,6 +854,65 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
             self.assertTrue(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == True")
         self.assertFalse(self.sp.in_vocab("инфрокрасный"))
 
+    def test_v051_layout_boundaries_and_feedback(self) -> None:
+        for prof in ("safe", "balanced"):
+            for keep in (
+                '"Greige',
+                'оттенок 08 "Greige topaz"',
+                "<str",
+                "nbsp;The",
+                'result.jpg"',
+                "o'stin",
+                "b.well",
+                "dr.joys",
+                "logitech mx keys s",
+                "keys mx logitech",
+                "nerf",
+                "Сектор вузов Англии",
+                "берцы мужские",
+                "крабики для волос",
+                "bombbar топпинг",
+                "бандо купальник",
+                "велосипед стант",
+                "втирка для ногтей",
+                "кейс для мультиметра",
+                "билед линзы h4",
+                "кубик рубика 3x3",
+                "Маск оказался богаче",
+                "Мерцу предложили встречу",
+                "кодить ботанически прайм",
+                "Сколько стоят «решалы»",
+                "опытный продакт и роль продакта",
+                "альгинатная маска войс",
+                "бэушный ноутбук и йогуртовый десерт",
+            ):
+                self.assertEqual(self.sp.fix(keep, profile=prof), keep, f"profile={prof} broke {keep!r}")
+                self.assertFalse(self.sp.check(keep, profile=prof).changed, f"profile={prof} changed {keep!r}")
+            for src, want in (
+                ('"ghbdtn vbh"', '"привет мир"'),
+                ('"vbh ghbdtn"', '"мир привет"'),
+                ('"ghbdtn, vbh!"', '"привет, мир!"'),
+                ('"nj и "слово"', 'Это и "слово"'),
+                ('Скажи "ghbdtn vbh"', 'Скажи "привет мир"'),
+                ("купить iphone ntktajy", "купить iphone телефон"),
+                ("samsung xt[jk", "samsung чехол"),
+                ("asus regbnm", "asus купить"),
+            ):
+                self.assertEqual(self.sp.fix(src, profile=prof), want, f"profile={prof} fix({src!r}) != {want!r}")
+        with RuSpell("none") as no_model:
+            for keep in ('"Greige', "<str", "nbsp;The", 'result.jpg"', "o'stin", "b.well", "dr.joys"):
+                self.assertEqual(no_model.fix_layout(keep), keep)
+            self.assertEqual(no_model.fix_layout('"ghbdtn vbh"'), '"привет мир"')
+            self.assertEqual(no_model.fix_layout('"rhfy'), "Экран")
+        for w in ("вузов", "загсов", "гостов", "берцы", "крабики", "топпинг", "мультиметра", "продакт", "бэушный"):
+            self.assertTrue(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == True")
+        self.assertFalse(self.sp.in_vocab("канин"))
+        with self.sp.with_whitelist(["канин"]) as wl_sp:
+            self.assertEqual(
+                wl_sp.fix("корм для кошек сухой роял канин"),
+                "корм для кошек сухой роял канин",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "model_version": "2026.12.6",
+  "model_version": "2026.12.7",
   "engine_min_version": "0.2.0",
   "files": {
     "unigrams": "unigrams.tsv.gz",
@@ -9,12 +9,12 @@
   },
   "counts": {
     "unigrams": 65000,
-    "valid_words": 2999372,
+    "valid_words": 2999809,
     "bigrams": 500000
   },
   "sha256": {
-    "unigrams.tsv.gz": "e5314fbdaf6ab9e8c0010e1d67ead563f5a000e214d77e6c6e27f47fba60cbab",
-    "valid_words.fc.gz": "24638f36d3b046c9378b556a4bea5ed4a477affdbca6f83b7f91f69e9342f8ec",
+    "unigrams.tsv.gz": "fc7c04034e3ee645cd5e9d08c8ec3fa6269f6952ae91bbe264a07ea862e6e89f",
+    "valid_words.fc.gz": "44add090e168a2ff2caecf2aee3d1b79bbb0f6f19060aa5603d41ce264fc1dfc",
     "bigrams.tsv.gz": "ff5ee4c359ce85fb783f497a4d63777ca7137302cf5b85afc80abd27cb50fa66"
   },
   "provenance": {
@@ -34,11 +34,11 @@
         "license": "CC-BY-SA-3.0",
         "url": "https://opencorpora.org/",
         "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
-        "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries"
+        "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), excluded Erro/Dist/Abbr from Layer 1 unigrams and explicit typo checklist entries; added verified declinable NOUN,Abbr paradigms strictly to Layer 2 valid_words"
       },
       {
         "name": "rulemma curated modern Russian 2018-2026 lexicon",
-        "version": "2026.12.7",
+        "version": "2026.12.9",
         "license": "MIT",
         "url": "https://github.com/DimaKorshikov/rulemma",
         "transformations": "Added clean modern technical and everyday Russian inflected forms"
@@ -52,7 +52,7 @@
       },
       {
         "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
-        "version": "2026.12.6",
+        "version": "2026.12.7",
         "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
         "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid"
       }

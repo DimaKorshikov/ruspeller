@@ -315,6 +315,138 @@ class TestManifestAndModelTools(unittest.TestCase):
             )
             self.assertEqual(p_new_ok.returncode, 0, f"published model with whitelist failed --check: {p_new_ok.stderr}")
 
+    def test_collect_declinable_opencorpora_abbrs(self) -> None:
+        build_mod = _load_build_model_module()
+
+        class FakeTag:
+            def __init__(self, text: str, case: str | None = None, number: str | None = None) -> None:
+                self._text = text
+                self.case = case
+                self.number = number
+
+            def __str__(self) -> str:
+                return self._text
+
+        class FakeForm:
+            def __init__(self, word: str, tag: FakeTag) -> None:
+                self.word = word
+                self.tag = tag
+
+        class FakeParse:
+            def __init__(self, normal_form: str, tag: FakeTag, lexeme: list[FakeForm], is_known: bool = True) -> None:
+                self.normal_form = normal_form
+                self.tag = tag
+                self.lexeme = lexeme
+                self.is_known = is_known
+
+        class FakeMorph:
+            def __init__(self, mapping: dict[str, list[FakeParse]]) -> None:
+                self._mapping = mapping
+
+            def parse(self, word: str) -> list[FakeParse]:
+                return self._mapping.get(word, [])
+
+        fake = FakeMorph(
+            {
+                # Valid declinable NOUN,Abbr with distinct surfaces & (case, number) pairs + one Erro form excluded
+                "вуз": [
+                    FakeParse(
+                        "вуз",
+                        FakeTag("NOUN,inan,masc,Abbr sing,nomn", "nomn", "sing"),
+                        [
+                            FakeForm("вуз", FakeTag("NOUN,inan,masc,Abbr sing,nomn", "nomn", "sing")),
+                            FakeForm("вуза", FakeTag("NOUN,inan,masc,Abbr sing,gent", "gent", "sing")),
+                            FakeForm("вузов", FakeTag("NOUN,inan,masc,Abbr plur,gent", "gent", "plur")),
+                            FakeForm("вузаф", FakeTag("NOUN,inan,masc,Abbr,Erro plur,gent", "gent", "plur")),
+                            FakeForm("вузз", FakeTag("NOUN,inan,masc,Abbr,Dist sing,nomn", "nomn", "sing")),
+                        ],
+                    )
+                ],
+                # Invariable Fixd NOUN,Abbr: rejected
+                "сша": [
+                    FakeParse(
+                        "сша",
+                        FakeTag("NOUN,inan,Fixd,Abbr plur,nomn", "nomn", "plur"),
+                        [
+                            FakeForm("сша", FakeTag("NOUN,inan,Fixd,Abbr plur,nomn", "nomn", "plur")),
+                            FakeForm("сша", FakeTag("NOUN,inan,Fixd,Abbr plur,gent", "gent", "plur")),
+                        ],
+                    )
+                ],
+                # Multiple case/number tags on ONE identical surface form (no Fixd tag): MUST still be rejected
+                "мрот": [
+                    FakeParse(
+                        "мрот",
+                        FakeTag("NOUN,inan,masc,Abbr sing,nomn", "nomn", "sing"),
+                        [
+                            FakeForm("мрот", FakeTag("NOUN,inan,masc,Abbr sing,nomn", "nomn", "sing")),
+                            FakeForm("мрот", FakeTag("NOUN,inan,masc,Abbr sing,accs", "accs", "sing")),
+                        ],
+                    )
+                ],
+                # Predicted (unknown) parse: MUST be rejected
+                "фейк": [
+                    FakeParse(
+                        "фейк",
+                        FakeTag("NOUN,inan,masc,Abbr sing,nomn", "nomn", "sing"),
+                        [
+                            FakeForm("фейк", FakeTag("NOUN,inan,masc,Abbr sing,nomn", "nomn", "sing")),
+                            FakeForm("фейков", FakeTag("NOUN,inan,masc,Abbr plur,gent", "gent", "plur")),
+                        ],
+                        is_known=False,
+                    )
+                ],
+                # Dist parse: MUST be rejected
+                "закс": [
+                    FakeParse(
+                        "закс",
+                        FakeTag("NOUN,inan,masc,Abbr,Dist sing,nomn", "nomn", "sing"),
+                        [
+                            FakeForm("закс", FakeTag("NOUN,inan,masc,Abbr,Dist sing,nomn", "nomn", "sing")),
+                            FakeForm("закса", FakeTag("NOUN,inan,masc,Abbr,Dist sing,gent", "gent", "sing")),
+                        ],
+                    )
+                ],
+            }
+        )
+        got = build_mod.collect_declinable_opencorpora_abbrs(
+            fake, ("вуз", "сша", "мрот", "фейк", "закс")
+        )
+        self.assertEqual(got, {"вуз", "вуза", "вузов"})
+
+        # Overlap guarantee: even if a strict declinable NOUN,Abbr form ("вузов") ALSO appears
+        # in --modern-words-tsv AND has high corpus frequency, partition_model_layers MUST keep
+        # it strictly in Layer 2 valid_words and NEVER promote it into Layer 1 unigrams.
+        uni_out, val_out, _ = build_mod.partition_model_layers(
+            primary_raw={"вузов": 50000, "привет": 10000, "мир": 5000, "промпт": 4000},
+            oc_clean={"привет", "мир"},
+            oc_hyph=set(),
+            oc_decl_abbr={"вуз", "вуза", "вузов"},
+            modern_words={"вузов", "промпт"},
+            builtin_abbrevs={"вуз"},
+            builtin_tech_floors={},
+            blacklist=set(),
+            max_unigrams=10,
+            min_valid_count=2,
+        )
+        uni_names = {w for w, _ in uni_out}
+        val_names = set(val_out)
+        self.assertNotIn("вузов", uni_names)
+        self.assertIn("вузов", val_names)
+        self.assertIn("вуза", val_names)
+        self.assertIn("промпт", uni_names)
+        self.assertTrue(uni_names.isdisjoint(val_names))
+
+        # Verify shipped Layer 1 unigrams do NOT include Layer-2-only protective entries
+        with gzip.open(ROOT / "model" / "unigrams.tsv.gz", "rt", encoding="utf-8") as f:
+            uni_words = {line.split("\t", 1)[0] for line in f if line and not line.startswith("#")}
+        for protected_only in ("вузов", "загсов", "гостов", "берцы", "крабики", "топпинг", "втирка", "мультиметра", "продакт"):
+            self.assertNotIn(
+                protected_only,
+                uni_words,
+                f"Layer-2-only form {protected_only!r} must NOT enter Layer 1 SymSpell unigrams",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

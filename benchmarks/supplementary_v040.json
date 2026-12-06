@@ -1,47 +1,52 @@
 {
-  "version": "0.4.0",
+  "version": "0.5.1",
   "python_batch_50k_lines": {
+    "eval_version": "0.5.1",
+    "model_version": "2026.12.7",
+    "source": "50,000 lines cycled from open SAGE test sets (RUSpellRU + MultidomainGold)",
     "total_lines": 50000,
-    "total_words": 320000,
+    "total_words": 1171435,
     "chunk_size_fix": 8192,
     "chunk_size_layout": 16384,
-    "fix_batch_words_per_sec": 1354832,
-    "fix_batch_lines_per_sec": 211693,
-    "fix_layout_batch_words_per_sec": 2352450
+    "fix_batch_words_per_sec": 693477,
+    "fix_batch_lines_per_sec": 29599,
+    "fix_layout_batch_words_per_sec": 2119307
   },
   "wasm_browser_profiles": {
+    "eval_version": "0.5.1",
+    "model_version": "2026.12.7",
     "memory_metric": "WASM linear memory (instance.exports.mem.buffer.byteLength, MiB)",
     "sizes": {
-      "thin_raw_mb": 3.02,
-      "thin_gz_kb": 877.0,
-      "core_raw_mb": 3.85,
-      "core_gz_kb": 1097.0,
-      "unigrams_gz_kb": 295.9,
-      "full_model_kb": 4932.5
+      "thin_raw_mb": 3.24,
+      "thin_gz_kb": 939.1,
+      "core_raw_mb": 4.07,
+      "core_gz_kb": 1159.2,
+      "unigrams_gz_kb": 301.8,
+      "full_model_kb": 4945.7
     },
     "web_worker_1x": {
       "context": "Playwright Chromium dedicated Web Worker (1x CPU, UI responsiveness via requestAnimationFrame)",
       "thin": {
-        "wire_kb": 877.0,
-        "boot_ms": 43.0,
-        "load_model_ms": 0.0,
+        "wire_kb": 939.1,
+        "boot_ms": 263.5,
+        "load_model_ms": 0,
         "call_p50_ms": 0.2,
-        "wasm_linear_mem_mb": 25.8,
+        "wasm_linear_mem_mb": 25.9,
         "main_thread_max_frame_ms": 16.7
       },
       "core_unigrams": {
-        "wire_kb": 1392.9,
-        "boot_ms": 59.0,
-        "load_model_ms": 1446.9,
-        "call_p50_ms": 0.2,
-        "wasm_linear_mem_mb": 118.1,
+        "wire_kb": 1461.0,
+        "boot_ms": 115,
+        "load_model_ms": 4114.8,
+        "call_p50_ms": 2.2,
+        "wasm_linear_mem_mb": 126.1,
         "main_thread_max_frame_ms": 16.8
       },
       "core_full": {
-        "wire_kb": 6029.5,
-        "boot_ms": 34.9,
-        "load_model_ms": 8081.6,
-        "call_p50_ms": 0.2,
+        "wire_kb": 6104.9,
+        "boot_ms": 189.4,
+        "load_model_ms": 29282.5,
+        "call_p50_ms": 0.4,
         "wasm_linear_mem_mb": 222.1,
         "main_thread_max_frame_ms": 16.8
       }
@@ -49,23 +54,23 @@
     "main_thread_direct_cpu_4x": {
       "context": "Playwright Chromium mobile viewport (390x844), direct main-thread execution under CDP Emulation.setCPUThrottlingRate(4)",
       "thin": {
-        "wire_kb": 877.0,
-        "boot_ms": 139.9,
-        "load_model_ms": 0.0,
-        "call_p50_ms": 0.6,
-        "wasm_linear_mem_mb": 25.8
+        "wire_kb": 939.1,
+        "boot_ms": 152.8,
+        "load_model_ms": 0,
+        "call_p50_ms": 0.8,
+        "wasm_linear_mem_mb": 25.9
       },
       "core_unigrams": {
-        "wire_kb": 1392.9,
-        "boot_ms": 164.2,
-        "load_model_ms": 7011.8,
-        "call_p50_ms": 0.3,
-        "wasm_linear_mem_mb": 118.1
+        "wire_kb": 1461.0,
+        "boot_ms": 176.4,
+        "load_model_ms": 9720.9,
+        "call_p50_ms": 1.4,
+        "wasm_linear_mem_mb": 126.1
       }
     }
   },
   "verified_4domain_eval_summary": {
-    "eval_version": "0.5.0",
+    "eval_version": "0.5.1",
     "rows_total": 617,
     "clean_rows": 566,
     "clean_words_total": 3251,
@@ -85,16 +90,16 @@
         "broken_rate_pct": 0.0
       },
       "catalog_tags": {
-        "clean_rows": 142,
+        "clean_rows": 141,
         "broken_words": 6,
         "clean_words": 505,
         "broken_rate_pct": 1.19
       },
       "search_queries": {
-        "clean_rows": 159,
-        "broken_words": 29,
+        "clean_rows": 160,
+        "broken_words": 28,
         "clean_words": 810,
-        "broken_rate_pct": 3.58
+        "broken_rate_pct": 3.46
       },
       "commercial_queries": {
         "clean_rows": 138,
@@ -104,9 +109,9 @@
       },
       "all_4_domains": {
         "clean_rows": 566,
-        "broken_words": 56,
+        "broken_words": 55,
         "clean_words": 3251,
-        "broken_rate_pct": 1.72
+        "broken_rate_pct": 1.69
       }
     },
     "ruspell_0_4_0_safe_clean_by_domain": {
@@ -142,6 +147,15 @@
       }
     },
     "results": [
+      {
+        "model": "ruspell 0.5.1 (Safe, Go)",
+        "precision": 44.44,
+        "recall": 78.69,
+        "f1": 56.8,
+        "broken_rate_clean_pct": 1.69,
+        "news_clean_broken_pct": 0.0,
+        "layout_recall_pct": 96.4
+      },
       {
         "model": "ruspell 0.5.0 (Safe, Go)",
         "precision": 44.04,
@@ -232,6 +246,7 @@
         "news_clean_broken_pct": 24.05,
         "layout_recall_pct": 0.0
       }
-    ]
+    ],
+    "model_version": "2026.12.7"
   }
 }

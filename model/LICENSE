@@ -18,8 +18,11 @@ Attribution & Summary of Changes
    (https://github.com/no-plagiarism/pymorphy3-dicts), data licensed under
    CC-BY-SA-3.0.
    Changes: extracted canonical plain and hyphenated Cyrillic forms (`ё -> е`
-   folded), filtered out `Erro`, `Dist`, and `Abbr` grammatical tags, removed
-   explicit typo entries, partitioned into `unigrams.tsv.gz` (top 65,000 forms
+   folded), filtered out `Erro`, `Dist`, and `Abbr` grammatical tags from Layer 1
+   candidate unigrams (while adding 14 curated declinable `NOUN,Abbr` paradigms —
+   135 inflected forms without `Erro`, `Dist`, or `Fixd` — strictly to Layer 2
+   `valid_words.fc.gz`), removed explicit typo entries, partitioned into
+   `unigrams.tsv.gz` (top 65,000 forms
    with 64-step logarithmically quantized aggregated written-Russian frequencies;
    no raw texts, no ASR transcripts), `valid_words.fc.gz` (remaining canonical
    forms in deterministic `front-coded-v1` gzip-9 format), and `bigrams.tsv.gz`

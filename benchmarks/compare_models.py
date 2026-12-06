@@ -836,8 +836,19 @@ def render_results_md(report: dict) -> str:
         py_b = supp.get("python_batch_50k_lines")
         wasm_b = supp.get("wasm_browser_profiles")
         if isinstance(py_b, dict) or isinstance(wasm_b, dict):
+            prof_ver = (
+                (py_b or {}).get("eval_version")
+                or (wasm_b or {}).get("eval_version")
+                or supp.get("version", "0.4.0")
+            )
+            prof_model = (
+                (py_b or {}).get("model_version")
+                or (wasm_b or {}).get("model_version")
+                or env.get("model_version", "")
+            )
+            mod_suffix = f", модель `{prof_model}`" if prof_model else ""
             lines += [
-                f"## 6. Профилирование Python-батчинга и WebAssembly (`v{supp.get('version', '0.4.0')}`)",
+                f"## 6. Профилирование Python-батчинга и WebAssembly (`v{prof_ver}`{mod_suffix})",
                 "",
             ]
             if isinstance(py_b, dict):
@@ -1063,8 +1074,8 @@ def main() -> int:
 
     py_rivals = [
         ("noop", all_sources, 60),
-        ("symspell_compound", all_sources, 300),
-        ("symspell_same_dict", all_sources, 120),
+        ("symspell_compound", all_sources, 900),
+        ("symspell_same_dict", all_sources, 240),
         ("symspell_ru50k", all_sources, 120),
         ("hunspell_ru", all_sources, 240),
         ("pyspellchecker", ru_src, 360),  # slow pure-Python Norvig -> run on RUSpellRU (2,008)

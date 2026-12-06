@@ -327,18 +327,46 @@ def check_benchmarks_sync(
                 errors.append(
                     f"benchmarks/results.json final ablation label {last_lbl!r} does not match exact version {version!r}"
                 )
-        supp = data.get("v040_supplementary") or {}
-        d4 = supp.get("verified_4domain_eval_summary")
-        if isinstance(d4, dict):
-            if d4.get("eval_version") != version:
+        supp = data.get("v040_supplementary")
+        if not isinstance(supp, dict) or not supp:
+            errors.append("benchmarks/results.json missing non-empty 'v040_supplementary'")
+        else:
+            manifest_model_ver = env_info.get("model_version")
+            if supp.get("version") != version:
                 errors.append(
-                    f"benchmarks/results.json verified_4domain_eval_summary.eval_version={d4.get('eval_version')!r} != {version!r}"
+                    f"benchmarks/results.json v040_supplementary.version={supp.get('version')!r} != {version!r}"
                 )
-            d4_rows = d4.get("results") or []
-            if d4_rows and not str(d4_rows[0].get("model", "")).startswith(f"ruspell {version} "):
-                errors.append(
-                    f"benchmarks/results.json verified_4domain_eval_summary top row {d4_rows[0].get('model')!r} != ruspell {version}"
-                )
+            for block_key in ("python_batch_50k_lines", "wasm_browser_profiles"):
+                blk = supp.get(block_key)
+                if not isinstance(blk, dict) or not blk:
+                    errors.append(f"benchmarks/results.json v040_supplementary missing {block_key!r}")
+                    continue
+                if blk.get("eval_version") != version:
+                    errors.append(
+                        f"benchmarks/results.json {block_key}.eval_version={blk.get('eval_version')!r} != {version!r}"
+                    )
+                if manifest_model_ver and blk.get("model_version") != manifest_model_ver:
+                    errors.append(
+                        f"benchmarks/results.json {block_key}.model_version={blk.get('model_version')!r} != {manifest_model_ver!r}"
+                    )
+            d4 = supp.get("verified_4domain_eval_summary")
+            if not isinstance(d4, dict) or not d4:
+                errors.append("benchmarks/results.json v040_supplementary missing 'verified_4domain_eval_summary'")
+            else:
+                if d4.get("eval_version") != version:
+                    errors.append(
+                        f"benchmarks/results.json verified_4domain_eval_summary.eval_version={d4.get('eval_version')!r} != {version!r}"
+                    )
+                if manifest_model_ver and d4.get("model_version") != manifest_model_ver:
+                    errors.append(
+                        f"benchmarks/results.json verified_4domain_eval_summary.model_version={d4.get('model_version')!r} != {manifest_model_ver!r}"
+                    )
+                d4_rows = d4.get("results") or []
+                if not d4_rows or not str(d4_rows[0].get("model", "")).startswith(f"ruspell {version} "):
+                    top_m = d4_rows[0].get("model") if d4_rows else None
+                    errors.append(
+                        f"benchmarks/results.json verified_4domain_eval_summary top row {top_m!r} != ruspell {version}"
+                    )
 
     ru_ds = ru.get("ruspellru")
     md_ds = ru.get("multidomain")

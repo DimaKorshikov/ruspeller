@@ -101,10 +101,12 @@ async function boot(wasmFile) {
   if (!l1.ok || l1.data !== "привет мир") throw new Error("thin fix_layout failed: " + JSON.stringify(l1));
   const l2 = JSON.parse(globalThis.ruspellCall("fix_layout", "купить xiaomi bosch iphone"));
   if (!l2.ok || l2.data !== "купить xiaomi bosch iphone") throw new Error("thin guardrail failed");
-  for (const keep of ['<span class="x">Билайн</span>', "Женщины&nbsp;Павла", "nbsp", "Tctl", "Light Effect Key."]) {
+  for (const keep of ['<span class="x">Билайн</span>', "Женщины&nbsp;Павла", "nbsp", "Tctl", "Light Effect Key.", '"Greige', "<str", "nbsp;The", 'result.jpg"', "o'stin", "b.well", "dr.joys"]) {
     const lk = JSON.parse(globalThis.ruspellCall("fix_layout", keep));
-    if (!lk.ok || lk.data !== keep) throw new Error("thin v0.4.4 guardrail failed for " + keep + ": " + JSON.stringify(lk));
+    if (!lk.ok || lk.data !== keep) throw new Error("thin guardrail failed for " + keep + ": " + JSON.stringify(lk));
   }
+  const lQuote = JSON.parse(globalThis.ruspellCall("fix_layout", '"ghbdtn vbh"'));
+  if (!lQuote.ok || lQuote.data !== '"привет мир"') throw new Error("thin paired quote layout failed: " + JSON.stringify(lQuote));
 
   // 2. Core profile with full on-demand model load
   const coreInfo = await boot(corePath);
@@ -159,13 +161,21 @@ async function boot(wasmFile) {
     ["троостит", "троостит"],
     ["инфрокрасный теплый пол", "инфракрасный теплый пол"],
     ["ноэль", "ноэль"],
+    ["logitech mx keys s", "logitech mx keys s"],
+    ["nerf", "nerf"],
+    ["o'stin", "o'stin"],
+    ["Сектор вузов Англии", "Сектор вузов Англии"],
+    ["берцы мужские", "берцы мужские"],
+    ["кейс для мультиметра", "кейс для мультиметра"],
+    ["опытный продакт", "опытный продакт"],
+    ['Скажи "ghbdtn vbh"', 'Скажи "привет мир"'],
   ]) {
     const r = JSON.parse(globalThis.ruspellCall("fix", src));
     if (!r.ok || r.data !== want) {
       throw new Error(`WASM v0.4.5+ fix(${src}) = ${JSON.stringify(r)}, want ${want}`);
     }
   }
-  for (const w of ["впн", "ноэль", "беруши", "термовентилятор", "инфракрасный"]) {
+  for (const w of ["впн", "ноэль", "беруши", "термовентилятор", "инфракрасный", "вузов", "берцы", "мультиметра", "продакт"]) {
     const iv = JSON.parse(globalThis.ruspellCall("in_vocab", w));
     if (!iv.ok || iv.data !== true) {
       throw new Error(`WASM v0.4.5 in_vocab(${w}) failed: ${JSON.stringify(iv)}`);

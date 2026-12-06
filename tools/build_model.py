@@ -299,6 +299,42 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "моро",
     "ноэль",
     "арденны",
+    # Audited everyday, technical, automotive, culinary, sport & modern IT paradigms (v0.5.1, Layer 2 only)
+    "берц", "берца", "берцу", "берцем", "берце",
+    "берцы", "берцев", "берцов", "берцам", "берцами", "берцах",
+    "крабик", "крабика", "крабику", "крабиком", "крабике",
+    "крабики", "крабиков", "крабикам", "крабиками", "крабиках",
+    "стант", "станта", "станту", "стантом", "станте",
+    "станты", "стантов", "стантам", "стантами", "стантах",
+    "стантовый", "стантовая", "стантовое", "стантовые", "стантового", "стантовой", "стантовых",
+    "бандо",
+    "топинг", "топинга", "топингу", "топингом", "топинге",
+    "топинги", "топингов", "топингам", "топингами", "топингах",
+    "топпинг", "топпинга", "топпингу", "топпингом", "топпинге",
+    "топпинги", "топпингов", "топпингам", "топпингами", "топпингах",
+    "рубик", "рубика", "рубику", "рубиком", "рубике",
+    "втирка", "втирки", "втирке", "втирку", "втиркой", "втиркою",
+    "втирок", "втиркам", "втирками", "втирках",
+    "мультиметр", "мультиметра", "мультиметру", "мультиметром", "мультиметре",
+    "мультиметры", "мультиметров", "мультиметрам", "мультиметрами", "мультиметрах",
+    "билед", "биледа", "биледу", "биледом", "биледе", "биледы", "биледов", "би-лед",
+    "кодить", "кодишь", "кодит", "кодим", "кодите", "кодят",
+    "кодил", "кодила", "кодило", "кодили", "кодь", "кодьте", "кодя", "кодящий",
+    "покодить", "накодить",
+    "ботанически",
+    "прайм", "прайма", "прайму", "праймом", "прайме", "праймы", "праймов",
+    "прайм-тайм", "прайм-тайма", "прайм-тайму", "прайм-таймом", "прайм-тайме",
+    "решалы", "решале", "решалу", "решалой", "решалою", "решалам", "решалами", "решалах",
+    "продакт", "продакта", "продакту", "продактом", "продакте",
+    "продакты", "продактов", "продактам", "продактами", "продактах",
+    "продакт-менеджер", "продакт-менеджера", "продакт-менеджеру", "продакт-менеджером",
+    "продакт-менеджере", "продакт-менеджеры", "продакт-менеджеров",
+    "войс", "войса", "войсу", "войсом", "войсе",
+    "войсы", "войсов", "войсам", "войсами", "войсах",
+    "войс-чат", "войс-чата", "войс-чате",
+    # Public surnames well-attested in written Russian media (Layer 2 protection only)
+    "маск", "маском",
+    "мерц", "мерца", "мерцу", "мерцем", "мерце",
     "вк", "тг", "ютуб", "рутуб", "телега", "телеграм", "ватсап", "вайбер", "гугл", "яндекс",
     "авито", "сбер", "сбербанк", "втб", "тинькофф", "тбанк", "альфабанк", "вайлдберриз",
     "айфон", "айпад", "макбук", "андроид", "виндовс", "линукс", "гитхаб", "докер", "питон",
@@ -346,6 +382,73 @@ def load_word_set(path: Path) -> set[str]:
     return out
 
 
+# Audited declinable Russian NOUN,Abbr lemmas extracted from OpenCorpora strictly into
+# Layer 2 (valid_words) so forms like "вузов", "загсов", "гостов" are protected without
+# entering Layer 1 SymSpell typo-target candidates.
+CURATED_DECLINABLE_ABBR_LEMMAS: tuple[str, ...] = (
+    "вуз",
+    "загс",
+    "гост",
+    "мид",
+    "омон",
+    "мхат",
+    "гитис",
+    "гум",
+    "спид",
+    "гулаг",
+    "санпин",
+    "жэк",
+    "бтр",
+    "снип",
+)
+
+
+def collect_declinable_opencorpora_abbrs(
+    morph: pymorphy3.MorphAnalyzer,
+    lemmas: tuple[str, ...] = CURATED_DECLINABLE_ABBR_LEMMAS,
+) -> set[str]:
+    """Extract verified declinable NOUN,Abbr inflected forms from OpenCorpora for Layer 2 only.
+
+    A candidate parse qualifies strictly when:
+    - it is a dictionary-known parse (`is_known`), tagged `NOUN` and `Abbr`,
+      without `Erro`, `Dist`, or `Fixd`;
+    - its clean non-Erro/non-Dist/non-Fixd lexeme yields at least 2 distinct normalized
+      Cyrillic surface forms AND at least 2 distinct `(case, number)` combinations
+      (invariable tags reusing one surface across multiple cases are rejected).
+    """
+    out: set[str] = set()
+    for raw_lemma in lemmas:
+        lem = norm_ru(raw_lemma)
+        if not CYR_RE.match(lem):
+            continue
+        for parse in morph.parse(lem):
+            if not getattr(parse, "is_known", False):
+                continue
+            tag = parse.tag
+            tag_str = str(tag)
+            if "NOUN" not in tag_str or "Abbr" not in tag_str:
+                continue
+            if "Erro" in tag_str or "Dist" in tag_str or "Fixd" in tag_str:
+                continue
+            if norm_ru(parse.normal_form) != lem:
+                continue
+            surfaces: set[str] = set()
+            gram_slots: set[tuple[str | None, str | None]] = set()
+            for form in parse.lexeme:
+                ftag = form.tag
+                ftag_str = str(ftag)
+                if "Erro" in ftag_str or "Dist" in ftag_str or "Fixd" in ftag_str:
+                    continue
+                nw = norm_ru(form.word)
+                if not CYR_RE.match(nw):
+                    continue
+                surfaces.add(nw)
+                gram_slots.add((getattr(ftag, "case", None), getattr(ftag, "number", None)))
+            if len(surfaces) >= 2 and len(gram_slots) >= 2:
+                out.update(surfaces)
+    return out
+
+
 def collect_all_clean_opencorpora(morph: pymorphy3.MorphAnalyzer) -> tuple[set[str], set[str]]:
     """Extract all canonical Russian inflected wordforms from OpenCorpora (pymorphy3-dicts-ru),
     strictly excluding Erro (typo), Dist (distorted), and Abbr entries.
@@ -374,6 +477,64 @@ def collect_all_clean_opencorpora(morph: pymorphy3.MorphAnalyzer) -> tuple[set[s
             else:
                 clean_hyph.add(nw)
     return clean_words, clean_hyph
+
+
+def partition_model_layers(
+    primary_raw: dict[str, int],
+    oc_clean: set[str],
+    oc_hyph: set[str],
+    oc_decl_abbr: set[str],
+    modern_words: set[str],
+    builtin_abbrevs: set[str],
+    builtin_tech_floors: dict[str, int],
+    blacklist: set[str],
+    *,
+    max_unigrams: int,
+    min_valid_count: int,
+) -> tuple[list[tuple[str, int]], list[str], int]:
+    """Partition verified vocabulary into Layer 1 (top-N SymSpell unigrams) and Layer 2
+    (disjoint protective valid_words), strictly excluding `strict_layer2` forms (`oc_decl_abbr`
+    outside `oc_clean`) from Layer 1 even when they also appear in `--modern-words-tsv` with
+    high corpus frequency."""
+    strict_layer2 = (oc_decl_abbr - oc_clean) - blacklist
+    verified: dict[str, int] = {}
+    rejected_non_oc = 0
+
+    all_candidates = set(primary_raw.keys()) | modern_words
+    for w in all_candidates:
+        if w in blacklist or w in strict_layer2:
+            continue
+        p_cnt = primary_raw.get(w, 0)
+        in_modern = w in modern_words
+
+        if not in_modern and w not in oc_clean:
+            rejected_non_oc += 1
+            continue
+
+        blended = p_cnt
+        if in_modern:
+            # Curated BUILTIN_CLEAN_TECH_WORDS keep explicit floors for SymSpell typo recovery;
+            # external modern lexicon inflections enter Layer 1 only via actual corpus frequency
+            # (otherwise protected in Layer 2 valid_words without evicting top-65k unigrams).
+            blended = max(blended, builtin_tech_floors.get(w, 2))
+
+        if blended >= min_valid_count or in_modern:
+            verified[w] = quantize_freq(min(QUANT_MAX_VALUE, blended))
+
+    # Deterministic sort: quantized freq DESC, word ASC
+    ranked = sorted(verified.items(), key=lambda kv: (-kv[1], kv[0]))
+    unigrams = ranked[:max_unigrams]
+    unigram_set = {w for w, _ in unigrams}
+
+    leaked_layer2 = sorted(unigram_set & strict_layer2)
+    if leaked_layer2:
+        raise ValueError(f"strict Layer-2 forms leaked into Layer 1 unigrams: {leaked_layer2[:5]}")
+
+    valid_only_set = (
+        oc_clean | oc_hyph | oc_decl_abbr | modern_words | builtin_abbrevs
+    ) - unigram_set - blacklist
+    valid_only = sorted(valid_only_set, key=lambda s: s.encode("utf-8"))
+    return unigrams, valid_only, rejected_non_oc
 
 
 def load_filtered_bigrams(
@@ -585,7 +746,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
-    parser.add_argument("--modern-words-version", default="2026.12.7", help="Provenance version tag for rulemma modern Russian lexicon")
+    parser.add_argument("--modern-words-version", default="2026.12.9", help="Provenance version tag for rulemma modern Russian lexicon")
     parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")
@@ -624,7 +785,11 @@ def main() -> int:
     morph = pymorphy3.MorphAnalyzer()
     print("[build_model] Extracting canonical OpenCorpora forms (excluding Erro/Dist/Abbr)...")
     oc_clean, oc_hyph = collect_all_clean_opencorpora(morph)
-    print(f"[build_model] Canonical OpenCorpora clean forms: {len(oc_clean):,} plain + {len(oc_hyph):,} hyphenated")
+    oc_decl_abbr = collect_declinable_opencorpora_abbrs(morph)
+    print(
+        f"[build_model] Canonical OpenCorpora clean forms: {len(oc_clean):,} plain + "
+        f"{len(oc_hyph):,} hyphenated (+ {len(oc_decl_abbr):,} declinable NOUN,Abbr Layer-2 forms)"
+    )
 
     primary_raw = load_freq_file(args.freq_tsv)
     print(f"[build_model] Loaded primary raw frequencies: {len(primary_raw):,} tokens")
@@ -637,45 +802,29 @@ def main() -> int:
         modern_words_loaded = True
         print(f"[build_model] Loaded clean modern 2018-2026 forms: {len(modern_words):,} total")
 
-    # Reject any known typo from every input layer upfront
+    # Reject any known typo from every input layer upfront and keep declinable NOUN,Abbr
+    # forms strictly out of Layer 1 even when overlapping with --modern-words-tsv.
     blacklist = set(MUST_NOT_BE_VALID)
-
-    # Filter strictly through clean OpenCorpora verification (or curated modern words)
-    verified: dict[str, int] = {}
-    rejected_non_oc = 0
-
-    all_candidates = set(primary_raw.keys()) | modern_words
-    for w in all_candidates:
-        if w in blacklist:
-            continue
-        p_cnt = primary_raw.get(w, 0)
-        in_modern = w in modern_words
-
-        if not in_modern and w not in oc_clean:
-            rejected_non_oc += 1
-            continue
-
-        blended = p_cnt
-        if in_modern:
-            # Curated BUILTIN_CLEAN_TECH_WORDS keep explicit floors for SymSpell typo recovery;
-            # external modern lexicon inflections enter Layer 1 only via actual corpus frequency
-            # (otherwise protected in Layer 2 valid_words without evicting top-65k unigrams).
-            blended = max(blended, BUILTIN_CLEAN_TECH_WORDS.get(w, 2))
-
-        if blended >= args.min_valid_count or in_modern:
-            verified[w] = quantize_freq(min(QUANT_MAX_VALUE, blended))
+    unigrams, valid_only, rejected_non_oc = partition_model_layers(
+        primary_raw=primary_raw,
+        oc_clean=oc_clean,
+        oc_hyph=oc_hyph,
+        oc_decl_abbr=oc_decl_abbr,
+        modern_words=modern_words,
+        builtin_abbrevs=set(BUILTIN_CLEAN_ABBREVS),
+        builtin_tech_floors=BUILTIN_CLEAN_TECH_WORDS,
+        blacklist=blacklist,
+        max_unigrams=args.max_unigrams,
+        min_valid_count=args.min_valid_count,
+    )
+    unigram_set = {w for w, _ in unigrams}
+    valid_only_set = set(valid_only)
 
     print(
-        f"[build_model] Verified frequency-ranked forms: {len(verified):,} "
+        f"[build_model] Partitioned layers: Layer 1 unigrams={len(unigrams):,}, "
+        f"Layer 2 valid_words={len(valid_only):,} "
         f"(rejected unverified/OOV/typo tokens: {rejected_non_oc:,})"
     )
-
-    # Deterministic sort: quantized freq DESC, word ASC
-    ranked = sorted(verified.items(), key=lambda kv: (-kv[1], kv[0]))
-
-    # Layer 1: top-N unigrams for SymSpell candidate index
-    unigrams = ranked[: args.max_unigrams]
-    unigram_set = {w for w, _ in unigrams}
 
     # Verify every emitted frequency strictly belongs to QUANT_LEVELS
     allowed_set = set(QUANT_LEVELS)
@@ -683,10 +832,6 @@ def main() -> int:
     if bad_quant:
         print(f"[build_model] FAIL: non-quantized frequencies emitted: {bad_quant[:5]}", file=sys.stderr)
         return 1
-
-    # Layer 2: ALL clean canonical OpenCorpora forms (plain + hyphenated) + curated modern 2018-2026 forms + standard RU units/abbrevs
-    valid_only_set = (oc_clean | oc_hyph | modern_words | set(BUILTIN_CLEAN_ABBREVS)) - unigram_set - blacklist
-    valid_only = sorted(valid_only_set, key=lambda s: s.encode("utf-8"))
 
     # Run opposing sanity assertions BEFORE writing files
     all_known = unigram_set | valid_only_set
@@ -770,7 +915,7 @@ def main() -> int:
                 "license": "CC-BY-SA-3.0",
                 "url": "https://opencorpora.org/",
                 "package_url": "https://github.com/no-plagiarism/pymorphy3-dicts",
-                "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), removed Erro/Dist/Abbr tags and explicit typo checklist entries",
+                "transformations": "Extracted canonical lowercase Cyrillic plain and hyphenated wordforms (ё->е), excluded Erro/Dist/Abbr from Layer 1 unigrams and explicit typo checklist entries; added verified declinable NOUN,Abbr paradigms strictly to Layer 2 valid_words",
             },
         ]
         if modern_words_loaded:

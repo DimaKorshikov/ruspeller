@@ -1340,6 +1340,9 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 
 			strongENToRU := 0
 			strongRealLatin := 0
+			clauseLen := clauseEnd - clauseStart
+			latinAnchors := make([]bool, clauseLen)
+			latinBridges := make([]bool, clauseLen)
 			for i := clauseStart; i < clauseEnd; i++ {
 				tok := tokens[i]
 				if tok.Kind != tokWord || hasDigit(tok.Text) {
@@ -1348,12 +1351,17 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 				if !opts.IgnoreLatin && isAllASCII(tok.Text) {
 					dec := e.evaluateLayoutToken(tok, opts, textHasLower, model)
 					layoutDecs[i] = dec
-					if dec.strong {
-						strongENToRU++
-					} else if !dec.ambiguous && isPureLatinWord(tok.Text) && len(tok.Text) >= 3 {
-						low := strings.ToLower(tok.Text)
-						if _, isProt := protectedLatinWords[low]; isProt || looksLikeEnglishOrBrand(low) {
-							strongRealLatin++
+					if !dec.convert && !dec.ambiguous {
+						core := strings.TrimRight(tok.Text, ".,;:!?")
+						if core != "" && isPureLatinWord(core) {
+							latinBridges[i-clauseStart] = true
+							if len(core) >= 3 {
+								low := strings.ToLower(core)
+								if _, isProt := protectedLatinWords[low]; isProt || looksLikeEnglishOrBrand(low) {
+									latinAnchors[i-clauseStart] = true
+									strongRealLatin++
+								}
+							}
 						}
 					}
 				} else if !opts.DisableRUToENLayout && isPureCyrillicWord(tok.Text) {
@@ -1367,23 +1375,84 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 				}
 			}
 
-			// Zero-Harm Latin-phrase guard: if a token only converted by swallowing trailing
-			// sentence punctuation ('.', ',', ';', ':') with NO internal QWERTY punctuation,
-			// and it immediately follows a real Latin word in the same clause (e.g. "Light Effect Key.",
-			// "Press Mode Foo."), NEVER corrupt the Latin phrase end into Cyrillic!
+			// Zero-Harm Latin-phrase guard (computed strictly on the initial snapshot of independent
+			// Latin anchors BEFORE counting strongENToRU and BEFORE Pass 2 ambiguous promotion):
+			//  1. Trailing-punct-only conversions ("Light Effect Key.") immediately after a real Latin token.
+			//  2. English-plausible pure-ASCII collisions ("logitech mx keys s", "keys mx logitech")
+			//     within distance <= 2 along a contiguous plain-space Latin run containing an
+			//     independent Latin anchor (len >= 3). Short tokens ("mx", "s") bridge the run
+			//     but never serve as anchors themselves. Clearly non-English QWERTY words
+			//     ("iphone ntktajy", "samsung xt[jk]", "asus regbnm") are unaffected.
 			if !opts.ByWords && !opts.IgnoreLatin && strongRealLatin > 0 {
-				for i := clauseStart + 1; i < clauseEnd; i++ {
-					if !layoutDecs[i].trailingPunctOnly || !layoutDecs[i].convert {
+				isPlainSpaceGap := func(leftIdx, rightIdx int) bool {
+					lt := tokens[leftIdx].Text
+					if len(lt) > 0 {
+						switch lt[len(lt)-1] {
+						case ',', ';', ':', '.', '!', '?':
+							return false
+						}
+					}
+					gap := text[tokens[leftIdx].ByteEnd:tokens[rightIdx].ByteStart]
+					for k := 0; k < len(gap); k++ {
+						if gap[k] != ' ' && gap[k] != '\t' {
+							return false
+						}
+					}
+					return true
+				}
+				for i := clauseStart; i < clauseEnd; i++ {
+					dec := layoutDecs[i]
+					if !dec.convert {
 						continue
 					}
-					prev := tokens[i-1]
-					if prev.Kind == tokWord && isPureLatinWord(prev.Text) && len(prev.Text) >= 2 &&
-						!layoutDecs[i-1].convert && !layoutDecs[i-1].ambiguous {
-						if layoutDecs[i].strong {
-							strongENToRU--
+					if dec.trailingPunctOnly && i > clauseStart && latinBridges[i-1-clauseStart] &&
+						len(tokens[i-1].Text) >= 2 && isPlainSpaceGap(i-1, i) {
+						layoutDecs[i] = layoutDecision{}
+						continue
+					}
+					if !dec.enPlausibleCollision {
+						continue
+					}
+					hasAnchor := false
+					// Scan left along contiguous Latin run (distance <= 2)
+					for step := 1; step <= 2 && i-step >= clauseStart; step++ {
+						j := i - step
+						if !isPlainSpaceGap(j, j+1) {
+							break
 						}
+						if latinAnchors[j-clauseStart] {
+							hasAnchor = true
+							break
+						}
+						if !latinBridges[j-clauseStart] {
+							break
+						}
+					}
+					// Scan right along contiguous Latin run (distance <= 2)
+					for step := 1; !hasAnchor && step <= 2 && i+step < clauseEnd; step++ {
+						j := i + step
+						if !isPlainSpaceGap(j-1, j) {
+							break
+						}
+						if latinAnchors[j-clauseStart] {
+							hasAnchor = true
+							break
+						}
+						if !latinBridges[j-clauseStart] {
+							break
+						}
+					}
+					if hasAnchor {
 						layoutDecs[i] = layoutDecision{}
 					}
+				}
+			}
+
+			// Count strongENToRU AFTER cancelling Latin-phrase collisions so cancelled tokens
+			// never promote neighboring ambiguous tokens in Pass 2.
+			for i := clauseStart; i < clauseEnd; i++ {
+				if layoutDecs[i].strong && isAllASCII(tokens[i].Text) {
+					strongENToRU++
 				}
 			}
 
