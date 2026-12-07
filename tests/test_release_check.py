@@ -33,9 +33,14 @@ def _make_release_fixture(dst: Path, target_version: str) -> dict:
         dst_p.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / script_rel, dst_p)
 
+    # Read original manifest model_version so fixture docs replace it deterministically
+    orig_manifest = json.loads((ROOT / "model/manifest.json").read_text(encoding="utf-8"))
+    orig_model_ver = str(orig_manifest.get("model_version", ""))
+
     # Copy text/metadata files replacing cur_ver -> target_version
     for rel in (
         "README.md",
+        "cmd/ruspell-wasm/README.md",
         "pyproject.toml",
         "doc.go",
         "packaging/conda-forge/recipe.yaml",
@@ -50,10 +55,12 @@ def _make_release_fixture(dst: Path, target_version: str) -> dict:
         content = src.read_text(encoding="utf-8")
         if target_version != cur_ver:
             content = content.replace(cur_ver, target_version)
+        if rel == "cmd/ruspell-wasm/README.md" and orig_model_ver:
+            content = content.replace(orig_model_ver, "2099.01.1")
         target.write_text(content, encoding="utf-8")
 
     # Build deterministic synthetic manifest.json + results.json with fixed model_version & counts
-    manifest = json.loads((ROOT / "model/manifest.json").read_text(encoding="utf-8"))
+    manifest = dict(orig_manifest)
     manifest["model_version"] = "2099.01.1"
     manifest["counts"] = {"unigrams": 65000, "valid_words": 2999372, "bigrams": 500000}
     (dst / "model").mkdir(parents=True, exist_ok=True)
@@ -480,6 +487,42 @@ class TestReleaseCheckInfographicsAndVersions(unittest.TestCase):
             notes = []
             self.rc.check_benchmarks_sync("0.5.1", True, errors, notes, root=root)
             self.assertIn("missing non-empty 'v040_supplementary'", "\n".join(errors))
+
+    def test_wasm_readme_stale_version_model_and_size_fail(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_wasm_ver_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.2")
+            wr = root / "cmd/ruspell-wasm/README.md"
+            wr.write_text(wr.read_text(encoding="utf-8").replace("`v0.5.2`", "`v0.4.0`"), encoding="utf-8")
+            errors: list[str] = []
+            self.rc.check_infographics_and_public_versions("0.5.2", True, errors, root=root)
+            joined = "\n".join(errors)
+            self.assertIn("cmd/ruspell-wasm/README.md does not mention current version 'v0.5.2'", joined)
+            self.assertIn("stale version 'v0.4.0'", joined)
+
+        # Mutate ONLY the FIRST of the two thin rows (wire + boot_ms) while keeping the second row intact
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_wasm_row_") as td:
+            root = Path(td)
+            data = _make_release_fixture(root, "0.5.2")
+            wr = root / "cmd/ruspell-wasm/README.md"
+            wp = data["v040_supplementary"]["wasm_browser_profiles"]
+            thin_w = wp["web_worker_1x"]["thin"]
+            txt = wr.read_text(encoding="utf-8").replace("`2099.01.1`", "`2026.01.0`")
+            txt = txt.replace(f"`{float(thin_w['wire_kb']):.1f} КиБ`", "`877.0 КиБ`", 1)
+            txt = txt.replace(f"`{float(thin_w['boot_ms']):.1f} мс`", "`43.0 мс`", 1)
+            # Also tamper load_model_ms on core_full worker row
+            cf_w = wp["web_worker_1x"]["core_full"]
+            txt = txt.replace(f"`{float(cf_w['load_model_ms']) / 1000.0:.2f} с`", "`99.99 с`", 1)
+            wr.write_text(txt, encoding="utf-8")
+            errors = []
+            self.rc.check_infographics_and_public_versions("0.5.2", True, errors, root=root)
+            joined = "\n".join(errors)
+            self.assertIn("missing current WASM model_version '`2099.01.1`'", joined)
+            self.assertIn("row [thin / web_worker_1x] wire cell='`877.0 КиБ`'", joined)
+            self.assertIn("row [thin / web_worker_1x] boot_ms cell='`43.0 мс`'", joined)
+            self.assertIn("row [core_full / web_worker_1x] load_model_ms cell='`99.99 с`'", joined)
+            # Ensure the untouched second thin row did not produce a false error
+            self.assertNotIn("row [thin / main_thread_direct_cpu_4x]", joined)
 
 
 if __name__ == "__main__":

@@ -906,12 +906,72 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
             self.assertEqual(no_model.fix_layout('"rhfy'), "Экран")
         for w in ("вузов", "загсов", "гостов", "берцы", "крабики", "топпинг", "мультиметра", "продакт", "бэушный"):
             self.assertTrue(self.sp.in_vocab(w), f"expected in_vocab({w!r}) == True")
-        self.assertFalse(self.sp.in_vocab("канин"))
-        with self.sp.with_whitelist(["канин"]) as wl_sp:
+        self.assertFalse(self.sp.in_vocab("нордекс"))
+        with self.sp.with_whitelist(["нордекс"]) as wl_sp:
             self.assertEqual(
-                wl_sp.fix("корм для кошек сухой роял канин"),
-                "корм для кошек сухой роял канин",
+                wl_sp.fix("корм для питомцев сухой нордекс"),
+                "корм для питомцев сухой нордекс",
             )
+
+    def test_v052_layout_repeats_merge_hyphen_and_lexicon(self) -> None:
+        for prof in ("safe", "balanced"):
+            for keep in (
+                "tp-cd 18/70-c li-i bl",
+                ", xtr, deore xt",
+                "shimano xtr, deore xt",
+                "deore xt, xtr",
+                "батарея на 42 Вт*ч или 60 Вт*ч",
+                "не защищают от слёживания",
+                "с полулитром холодного напитка",
+                "Росатом и Ростех",
+                "магний малат и глицинат",
+                "мист для тела",
+                "начос и поке",
+                "пеленальный комод",
+                "спф в стике",
+                "попытки додавить решение",
+                "многолетних подтоплений",
+            ):
+                self.assertEqual(self.sp.fix(keep, profile=prof), keep, f"profile={prof} broke {keep!r}")
+                self.assertFalse(self.sp.check(keep, profile=prof).changed, f"profile={prof} changed {keep!r}")
+            for src, want in (
+                ("cvt fe regbnm", "cvt fe купить"),
+                ("макасины для девочки", "мокасины для девочки"),
+                ("rnj-nj bp-pf gj-heccrb", "кто-то из-за по-русски"),
+                ("fg brc pthrfkj", "fg икс зеркало"),
+                ('rjhpbyf lkz hdd 3,5"', 'корзина для hdd 3,5"'),
+                ("vf[ dt,", "мах веб"),
+                ("е щё", "ещё"),
+            ):
+                self.assertEqual(self.sp.fix(src, profile=prof), want, f"profile={prof} fix({src!r}) != {want!r}")
+        r_clean = self.sp.check(
+            "Eau de Parfum, Le Parfum, Parfum, Extrait de Parfum. Kuga, kuga. Обновление ПО по USB.",
+            find_repeat_words=True,
+        )
+        self.assertEqual([c for c in r_clean.corrections if c.kind == "repeat"], [])
+        r_emoji = self.sp.check("😀 Parfum Parfum,", find_repeat_words=True)
+        self.assertEqual(len(r_emoji.corrections), 1)
+        rc = r_emoji.corrections[0]
+        self.assertEqual((rc.kind, rc.word, rc.pos, rc.len, rc.utf16_pos, rc.utf16_len), ("repeat", "Parfum", 9, 6, 10, 6))
+        for bad in ("полу-литра", "полу-литру", "полу-литром", "полу-литре", "макасин", "макасины"):
+            self.assertFalse(self.sp.in_vocab(bad), f"expected in_vocab({bad!r}) == False")
+        for good in ("полулитром", "мокасины", "подтоплений", "мист", "начос", "поке", "пеленальный", "малат", "стике", "додавить", "росатом"):
+            self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
+        with self.sp.with_whitelist(["альфабренд", "люксмарка", "могозин"]) as wl:
+            self.assertEqual(
+                wl.fix("товар альфабренд, серия люксмарка и могозин"),
+                "товар альфабренд, серия люксмарка и могозин",
+            )
+            self.assertTrue(wl.in_vocab("альфабренд"))
+            self.assertFalse(self.sp.in_vocab("альфабренд"))
+        self.assertEqual(self.sp.fix("батарея на 42 Вт&times;ч или 60 Вт&#215;ч"), "батарея на 42 Вт&times;ч или 60 Вт&#215;ч")
+        self.assertEqual(self.sp.fix("d café ghbdtn"), "d café привет")
+        self.assertEqual(self.sp.fix("ghbdtn München d"), "привет München d")
+        self.assertEqual([c for c in self.sp.check("все все\u0308", find_repeat_words=True).corrections if c.kind == "repeat"], [])
+        r_comb = self.sp.check("все\u0308 все\u0308", find_repeat_words=True)
+        self.assertEqual([(c.kind, c.word, c.pos, c.len, c.utf16_pos, c.utf16_len) for c in r_comb.corrections], [("repeat", "все\u0308", 5, 4, 5, 4)])
+        self.assertEqual([c for c in self.sp.check("C C#", find_repeat_words=True).corrections if c.kind == "repeat"], [])
+        self.assertEqual([c.word for c in self.sp.check("C# C#,", find_repeat_words=True).corrections if c.kind == "repeat"], ["C#"])
 
 
 if __name__ == "__main__":

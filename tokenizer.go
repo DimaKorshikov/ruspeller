@@ -433,6 +433,29 @@ func tokenizeWithStats(text string) ([]token, int) {
 					j += szk
 					continue
 				}
+				// Trailing '#' in pure ASCII letter tech tokens (C#, F#, A#) when not followed
+				// by a letter, digit, or another '#' (keeps inline hashtags / fragments split).
+				if rk == '#' && j > wStart {
+					asciiAlpha := true
+					for p := wStart; p < j; p++ {
+						ch := text[p]
+						if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')) {
+							asciiAlpha = false
+							break
+						}
+					}
+					if asciiAlpha {
+						if j+szk >= segEnd {
+							j += szk
+							continue
+						}
+						nextR, _ := utf8.DecodeRuneInString(text[j+szk:])
+						if !unicode.IsLetter(nextR) && !unicode.IsDigit(nextR) && nextR != '#' {
+							j += szk
+							continue
+						}
+					}
+				}
 				break
 			}
 			advance(wStart)

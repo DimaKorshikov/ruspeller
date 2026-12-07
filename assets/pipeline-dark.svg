@@ -16,7 +16,7 @@
 <text x="49" y="166" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#969B97">RTX-4070 · 256гб · #тег</text>
 <circle cx="40" cy="179" r="2.3" fill="#77B390"/>
 <text x="49" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#E7E3DA">Словарь форм</text>
-<text x="49" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#969B97">3.06M чистых форм RU</text>
+<text x="49" y="195" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#969B97">3.07M чистых форм RU</text>
 <circle cx="40" cy="208" r="2.3" fill="#77B390"/>
 <text x="49" y="211" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#E7E3DA">Имена и бренды</text>
 <text x="49" y="224" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#969B97">TitleCase · Whitelist</text>
@@ -73,8 +73,8 @@
 <text x="757" y="224" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.4" fill="#969B97">60 ват → ватт · --workers N</text>
 <rect x="24" y="254" width="294" height="52" rx="9" fill="#1B1F23" stroke="#2F353B" stroke-width="1"/>
 <rect x="24" y="264" width="3.5" height="32" rx="2" fill="#DF7E58"/>
-<text x="38" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#DF7E58">Модель 2026.12.7 (65k / 500k)</text>
-<text x="38" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">4.83 МиБ диск · 42.7 МиБ RSS · 36.4 МиБ Heap</text>
+<text x="38" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#DF7E58">Модель 2026.12.8 (65k / 500k)</text>
+<text x="38" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">4.83 МиБ диск · 41.3 МиБ RSS · 36.4 МиБ Heap</text>
 <rect x="333" y="254" width="294" height="52" rx="9" fill="#1B1F23" stroke="#2F353B" stroke-width="1"/>
 <rect x="333" y="264" width="3.5" height="32" rx="2" fill="#77B390"/>
 <text x="347" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#77B390">Защита чистых слов (Safe)</text>
@@ -82,5 +82,5 @@
 <rect x="642" y="254" width="294" height="52" rx="9" fill="#1B1F23" stroke="#2F353B" stroke-width="1"/>
 <rect x="642" y="264" width="3.5" height="32" rx="2" fill="#74A3C2"/>
 <text x="656" y="276" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#74A3C2">Качество и скорость (1 поток)</text>
-<text x="656" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">F1 62.0% / 51.4% · 117 833 слов/с</text>
+<text x="656" y="294" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="9.6" fill="#969B97">F1 62.0% / 51.4% · 42 202 слов/с</text>
 </svg>

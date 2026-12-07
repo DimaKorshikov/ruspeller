@@ -18,14 +18,14 @@
 - `ruspellInit({ "manifest.json": Uint8Array, ... })` и `ruspellLoadTable(name, Uint8Array)` принимают строго `Uint8Array` / `Uint8ClampedArray` (не сырой `ArrayBuffer`) с контролем бюджета (до `32 МиБ` на файл и `64 МиБ` суммарно) до выделения памяти.
 - `ruspellCall("fix", text, opts?)` и `ruspellCall("check", text, opts?)` всегда обрабатывают строковый `text` целиком как буквальный текст (включая `{}` и JSON-строки); необязательный третий аргумент `opts` передаётся обычным JS-объектом (`{ profile: "balanced", by_words: true, ... }`). Также поддерживается явный объект запроса `ruspellCall("fix", { text: "...", by_words: true })`.
 
-### Замеры в браузере (Playwright Chromium, `v0.4.0`)
+### Замеры в браузере (Playwright Chromium, `v0.5.2`, модель `2026.12.8`)
 
-Два отдельных контекста замера: выделенный **Web Worker (1× CPU)** (с замером `requestAnimationFrame` на основном потоке UI) и **прямой запуск (`window.runDirect`)** в мобильном viewport `390×844` под проверенным `CDP Emulation.setCPUThrottlingRate(4)`. В колонке памяти указан объём **линейной памяти WASM** (`instance.exports.mem.buffer.byteLength`).
+Два отдельных контекста замера из `benchmarks/supplementary_v040.json`: выделенный **Web Worker (1× CPU)** (с замером `requestAnimationFrame` на основном потоке UI) и **прямой запуск (`window.runDirect`)** в мобильном viewport `390×844` под проверенным `CDP Emulation.setCPUThrottlingRate(4)`. В колонке памяти указан объём **линейной памяти WASM** (`instance.exports.mem.buffer.byteLength`). Релизный прогон финальной сборки `v0.5.2` снят на общем сервере при фоновой нагрузке CPU.
 
 | Профиль | По сети (gzip-9) | Контекст исполнения | Старт | Загрузка модели | p50 вызова | Линейная память WASM | Max frame UI | Рекомендация |
 |---|---:|---|---:|---:|---:|---:|---:|---|
-| `ruspell-thin.wasm` | `877 КиБ` | Web Worker (1× CPU) | `43.0 мс` | `0 мс` | `0.2 мс` | `25.8 МиБ` | `16.7 мс` | Мобильные и десктопные браузеры |
-| `ruspell-thin.wasm` | `877 КиБ` | Прямой запуск (4× CPU) | `139.9 мс` | `0 мс` | `0.6 мс` | `25.8 МиБ` | — | Быстрый старт даже на слабом CPU |
-| `ruspell-core.wasm` + `unigrams.tsv.gz` | `1.36 МиБ` | Web Worker (1× CPU) | `59.0 мс` | `1.45 с` | `0.2 мс` | `118.1 МиБ` | `16.8 мс` | Фоновый Web Worker (десктоп / мощные смартфоны) |
-| `ruspell-core.wasm` + `unigrams.tsv.gz` | `1.36 МиБ` | Прямой запуск (4× CPU) | `164.2 мс` | `7.01 с` | `0.3 мс` | `118.1 МиБ` | — | Загружать только в фоне Web Worker |
-| `ruspell-core.wasm` + полная модель (`4.82 МиБ`) | `5.89 МиБ` | Web Worker (1× CPU) | `34.9 мс` | `8.08 с` | `0.2 мс` | `222.1 МиБ` | `16.8 мс` | Только десктопный Web Worker |
+| `ruspell-thin.wasm` (`3.28 МиБ` raw) | `949.3 КиБ` | Web Worker (1× CPU) | `108.1 мс` | `0 мс` | `0.4 мс` | `25.9 МиБ` | `16.8 мс` | Мобильные и десктопные браузеры |
+| `ruspell-thin.wasm` (`3.28 МиБ` raw) | `949.3 КиБ` | Прямой запуск (4× CPU) | `118.2 мс` | `0 мс` | `1.0 мс` | `25.9 МиБ` | — | Быстрый старт даже на слабом CPU |
+| `ruspell-core.wasm` + `unigrams.tsv.gz` | `1.43 МиБ` (`1469.3 КиБ`) | Web Worker (1× CPU) | `91.7 мс` | `6.06 с` | `0.9 мс` | `118.1 МиБ` | `16.8 мс` | Фоновый Web Worker (десктоп / мощные смартфоны) |
+| `ruspell-core.wasm` + `unigrams.tsv.gz` | `1.43 МиБ` (`1469.3 КиБ`) | Прямой запуск (4× CPU) | `193.9 мс` | `12.10 с` | `0.7 мс` | `118.1 МиБ` | — | Загружать только в фоне Web Worker |
+| `ruspell-core.wasm` + полная модель (`4.83 МиБ`) | `5.97 МиБ` (`6113.5 КиБ`) | Web Worker (1× CPU) | `140.7 мс` | `23.91 с` | `0.3 мс` | `222.1 МиБ` | `16.8 мс` | Только десктопный Web Worker |

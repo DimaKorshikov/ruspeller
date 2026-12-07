@@ -1076,10 +1076,10 @@ def main() -> int:
         ("noop", all_sources, 60),
         ("symspell_compound", all_sources, 900),
         ("symspell_same_dict", all_sources, 240),
-        ("symspell_ru50k", all_sources, 120),
-        ("hunspell_ru", all_sources, 240),
-        ("pyspellchecker", ru_src, 360),  # slow pure-Python Norvig -> run on RUSpellRU (2,008)
-        ("autocorrect", all_sources, 240),
+        ("symspell_ru50k", all_sources, 240),
+        ("hunspell_ru", all_sources, 900),
+        ("pyspellchecker", ru_src, 1800),  # slow pure-Python Norvig -> run on RUSpellRU (2,008)
+        ("autocorrect", all_sources, 600),
     ]
     for key, src_batch, tout in py_rivals:
         if key in cached_rivals:

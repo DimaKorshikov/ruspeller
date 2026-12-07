@@ -83,14 +83,15 @@ func ConvertRUToEN(s string) string {
 
 // layoutDecision holds the result of evaluating one token for EN->RU layout conversion.
 type layoutDecision struct {
-	convert              bool
-	strong               bool // high confidence without sentence context
-	ambiguous            bool // short/borderline token convertible only in EN->RU sentence context
-	trailingPunctOnly    bool // converted only via trailing sentence punct ('.', ',', ';', ':') with no internal QWERTY punct
-	enPlausibleCollision bool // pure-ASCII English-plausible token (has EN vowel, no QWERTY punct) matching a Russian word
-	trimmedEnd           int  // byte length within tok.Text that is actually converted (keeps trailing real punct)
-	converted            string
-	confidence           float64
+	convert                 bool
+	strong                  bool // high confidence without sentence context
+	ambiguous               bool // short/borderline token convertible only in EN->RU sentence context
+	trailingPunctOnly       bool // converted only via trailing sentence punct ('.', ',', ';', ':') with no internal QWERTY punct
+	enPlausibleCollision    bool // pure-ASCII English-plausible token (has EN vowel, no QWERTY punct) matching a Russian word
+	shortVowellessCollision bool // 3-char pure-ASCII vowelless token matching a non-core Russian word (e.g. "xtr"->"чек")
+	trimmedEnd              int  // byte length within tok.Text that is actually converted (keeps trailing real punct)
+	converted               string
+	confidence              float64
 }
 
 // evaluateLayoutToken evaluates whether an ASCII token was typed in wrong QWERTY layout.
@@ -102,7 +103,7 @@ func (e *Engine) evaluateLayoutToken(tok token, opts Options, textHasLower bool,
 		return layoutDecision{}
 	}
 	s := tok.Text
-	if s == "" || !isAllASCII(s) || hasDigit(s) || strings.ContainsAny(s, "/+_") {
+	if s == "" || !isAllASCII(s) || hasDigit(s) || strings.ContainsAny(s, "/+_#") {
 		return layoutDecision{}
 	}
 	if !opts.CheckRomanNumerals && isRomanNumeralToken(s) {
@@ -517,8 +518,23 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 		}
 		// If raw ASCII has zero English vowels (e.g. "ghbdtn", "vbh", "rfr", "ltlf", "crjkmrj", "nfr")
 		// or fails English phonotactics -> rock-solid EN->RU!
+		// Non-core 3-char vowelless codes (e.g. "xtr"->"чек") are tagged so clause-level Latin
+		// model lists (", xtr, deore xt", "shimano xtr") can suppress false flips without hurting
+		// standalone "xtr"->"чек" or strong EN->RU sequences ("fg brc pthrfkj").
 		if enVowels == 0 || !enPlausible {
-			return layoutDecision{convert: true, strong: true, converted: ru, confidence: 0.98}
+			shortVowelless := false
+			if len(lowASCII) == 3 && enVowels == 0 && !strings.ContainsRune(lowASCII, '-') {
+				if _, isCore := commonRussianLayoutWords[ruNorm]; !isCore {
+					shortVowelless = true
+				}
+			}
+			return layoutDecision{
+				convert:                 true,
+				strong:                  true,
+				shortVowellessCollision: shortVowelless,
+				converted:               ru,
+				confidence:              0.98,
+			}
 		}
 		// If raw ASCII has English vowels AND plausible English/brand phonotactics (e.g. "keys" -> "луны"),
 		// mark enPlausibleCollision so clause-level Latin neighbors cancel false phrase-internal flips.
@@ -537,6 +553,18 @@ func (e *Engine) scoreSingleLayout(raw string, model *unigramModel) layoutDecisi
 	}
 
 	// Case 2: Converted Russian is NOT in dictionary (e.g., no model loaded yet or inflected/typo Russian word)
+	// Never turn hyphenated OOV ASCII tokens ("tp-cd" -> "ез-св", "li-i", "cnt-ptr") into unknown
+	// Cyrillic; verified hyphenated Russian words ("rnj-nj" -> "кто-то", "bp-pf" -> "из-за",
+	// "gj-heccrb" -> "по-русски") resolve through Case 1 (ruKnown).
+	if strings.ContainsRune(lowASCII, '-') {
+		return layoutDecision{}
+	}
+	// When a dictionary model is loaded, short 3- and 4-char OOV ASCII tokens ("cvt" -> "сме",
+	// "dpf" -> "вза", "nbsp", "Tctl", "Ctrl") must return empty (never ambiguous), preventing
+	// Pass 2 promotion beside a single wrong-layout Russian word (e.g. "cvt fe regbnm").
+	if model != nil && len(lowASCII) <= 4 {
+		return layoutDecision{}
+	}
 	// Require VERY strong evidence (len >= 4) so standalone 3-letter Latin acronyms ("gtx", "rtx", "ssd")
 	// are NEVER turned into OOV Cyrillic!
 	// When a full dictionary model IS loaded, standalone 4-letter vowelless Latin tokens ("nbsp", "Tctl",
@@ -928,6 +956,7 @@ var commonRussianLayoutWords = makeWordSet(`
 	лучше хуже совсем почти вроде типа конечно наверное возможно точно прямо сразу снова опять
 	теперь тогда сюда туда домой дома улице городе стране мире стоит
 	банк экран набор обувь мебель небо песню меню решаю
+	кто-то из-за по-русски по-любому
 `)
 
 // protectedLatinWords protects frequent English words, tech terms, and global brands

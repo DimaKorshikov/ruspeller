@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "model_version": "2026.12.7",
+  "model_version": "2026.12.8",
   "engine_min_version": "0.2.0",
   "files": {
     "unigrams": "unigrams.tsv.gz",
@@ -9,12 +9,12 @@
   },
   "counts": {
     "unigrams": 65000,
-    "valid_words": 2999809,
+    "valid_words": 3000034,
     "bigrams": 500000
   },
   "sha256": {
-    "unigrams.tsv.gz": "fc7c04034e3ee645cd5e9d08c8ec3fa6269f6952ae91bbe264a07ea862e6e89f",
-    "valid_words.fc.gz": "44add090e168a2ff2caecf2aee3d1b79bbb0f6f19060aa5603d41ce264fc1dfc",
+    "unigrams.tsv.gz": "fc7be794c2ce27d7d5b8aaf088a494c4dccf580e5d4c06aafb7563ec1393ad12",
+    "valid_words.fc.gz": "f3443ad66208f12c71a2a96de3e1572f39a3dbd0cf46980922d081eeff8f1376",
     "bigrams.tsv.gz": "ff5ee4c359ce85fb783f497a4d63777ca7137302cf5b85afc80abd27cb50fa66"
   },
   "provenance": {
@@ -52,7 +52,7 @@
       },
       {
         "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
-        "version": "2026.12.7",
+        "version": "2026.12.8",
         "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
         "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid"
       }
@@ -128,7 +128,7 @@
       ]
     },
     "valid_words_encoding": "front-coded-v1 (gzip-9)",
-    "anti_typo_check": "verified 0/31 forbidden typos present; 33/33 required valid forms present",
+    "anti_typo_check": "verified 0/37 forbidden typos present; 37/37 required valid forms present",
     "max_unigrams": 65000,
     "max_bigrams": 500000,
     "min_valid_count": 2

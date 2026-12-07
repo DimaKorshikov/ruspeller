@@ -169,16 +169,53 @@ async function boot(wasmFile) {
     ["кейс для мультиметра", "кейс для мультиметра"],
     ["опытный продакт", "опытный продакт"],
     ['Скажи "ghbdtn vbh"', 'Скажи "привет мир"'],
+    ["tp-cd 18/70-c li-i bl", "tp-cd 18/70-c li-i bl"],
+    [", xtr, deore xt", ", xtr, deore xt"],
+    ["cvt fe regbnm", "cvt fe купить"],
+    ["батарея на 42 Вт*ч или 60 Вт*ч", "батарея на 42 Вт*ч или 60 Вт*ч"],
+    ["не защищают от слёживания", "не защищают от слёживания"],
+    ["с полулитром холодного напитка", "с полулитром холодного напитка"],
+    ["макасины для девочки", "мокасины для девочки"],
+    ["мист для тела и начос", "мист для тела и начос"],
+    ["пеленальный комод", "пеленальный комод"],
+    ["Росатом и подтоплений", "Росатом и подтоплений"],
   ]) {
     const r = JSON.parse(globalThis.ruspellCall("fix", src));
     if (!r.ok || r.data !== want) {
       throw new Error(`WASM v0.4.5+ fix(${src}) = ${JSON.stringify(r)}, want ${want}`);
     }
   }
-  for (const w of ["впн", "ноэль", "беруши", "термовентилятор", "инфракрасный", "вузов", "берцы", "мультиметра", "продакт"]) {
+  const repClean = JSON.parse(globalThis.ruspellCall("check", "Eau de Parfum, Le Parfum, Parfum. Обновление ПО по USB.", { find_repeat_words: true }));
+  if (!repClean.ok || (repClean.data.corrections || []).length !== 0) {
+    throw new Error(`WASM v0.5.2 repeat clean failed: ${JSON.stringify(repClean)}`);
+  }
+  const emojiRepeatIn = "😀 Parfum Parfum,";
+  const repHit = JSON.parse(globalThis.ruspellCall("check", emojiRepeatIn, { find_repeat_words: true }));
+  if (!repHit.ok || repHit.data.corrections.length !== 1) {
+    throw new Error(`WASM v0.5.2 repeat hit count failed: ${JSON.stringify(repHit)}`);
+  }
+  const rc = repHit.data.corrections[0];
+  if (
+    rc.kind !== "repeat" ||
+    rc.word !== "Parfum" ||
+    rc.pos !== 9 ||
+    rc.len !== 6 ||
+    rc.utf16_pos !== 10 ||
+    rc.utf16_len !== 6 ||
+    emojiRepeatIn.slice(rc.utf16_pos, rc.utf16_pos + rc.utf16_len) !== "Parfum"
+  ) {
+    throw new Error(`WASM v0.5.2 repeat coords/kind failed: ${JSON.stringify(rc)}`);
+  }
+  for (const w of ["впн", "ноэль", "беруши", "термовентилятор", "инфракрасный", "вузов", "берцы", "мультиметра", "продакт", "полулитром", "мокасины", "подтоплений", "мист", "стике", "росатом"]) {
     const iv = JSON.parse(globalThis.ruspellCall("in_vocab", w));
     if (!iv.ok || iv.data !== true) {
-      throw new Error(`WASM v0.4.5 in_vocab(${w}) failed: ${JSON.stringify(iv)}`);
+      throw new Error(`WASM v0.4.5+ in_vocab(${w}) failed: ${JSON.stringify(iv)}`);
+    }
+  }
+  for (const bad of ["полу-литром", "макасины"]) {
+    const iv = JSON.parse(globalThis.ruspellCall("in_vocab", bad));
+    if (!iv.ok || iv.data !== false) {
+      throw new Error(`WASM v0.5.2 in_vocab(${bad}) expected false: ${JSON.stringify(iv)}`);
     }
   }
 

@@ -582,6 +582,7 @@ def check_infographics_and_public_versions(
 
     # 2. Verify fixed set of 4 Light/Dark SVG charts against benchmarks/render_charts.py using exact UTF-8 bytes
     res_path = root / "benchmarks/results.json"
+    results_data = None
     if require_artifacts and res_path.is_file():
         try:
             results_data = json.loads(res_path.read_text(encoding="utf-8"))
@@ -796,6 +797,125 @@ def check_infographics_and_public_versions(
                 errors.append(
                     f"packaging/conda-forge/README.md has stale PyPI JSON URL version {m.group(1)!r} (expected {version!r})"
                 )
+
+    wasm_readme = root / "cmd/ruspell-wasm/README.md"
+    if wasm_readme.is_file():
+        _check_wasm_readme(wasm_readme, version, results_data, errors)
+
+
+def _check_wasm_readme(
+    wasm_readme: Path, version: str, results_data: dict | None, errors: list[str]
+) -> None:
+    wr_txt = wasm_readme.read_text(encoding="utf-8")
+    wr_active = _active_readme_text(wr_txt)
+    wr_vers = re.findall(rf"\bv({SEMVER_TOKEN})\b", wr_active)
+    if version not in wr_vers:
+        errors.append(f"cmd/ruspell-wasm/README.md does not mention current version 'v{version}'")
+    for found_v in wr_vers:
+        if found_v != version:
+            errors.append(
+                f"cmd/ruspell-wasm/README.md contains stale version 'v{found_v}' (expected 'v{version}')"
+            )
+    supp = (results_data or {}).get("v040_supplementary") if isinstance(results_data, dict) else None
+    wasm_prof = supp.get("wasm_browser_profiles") if isinstance(supp, dict) else None
+    if not isinstance(wasm_prof, dict):
+        return
+
+    w_mv = wasm_prof.get("model_version")
+    if isinstance(w_mv, str) and w_mv and f"`{w_mv}`" not in wr_active:
+        errors.append(f"cmd/ruspell-wasm/README.md missing current WASM model_version '`{w_mv}`'")
+
+    parsed_rows: dict[tuple[str, str], list[str]] = {}
+    for line in wr_active.splitlines():
+        s = line.strip()
+        if not (s.startswith("|") and s.endswith("|")):
+            continue
+        cells = [c.strip() for c in s.strip("|").split("|")]
+        if len(cells) < 8 or cells[0] == "Профиль" or set(cells[0].replace("-", "").replace(":", "")) == set():
+            continue
+        p_cell, ctx_cell = cells[0], cells[2]
+        if "`ruspell-thin.wasm`" in p_cell:
+            prof_key = "thin"
+        elif "`ruspell-core.wasm` + `unigrams.tsv.gz`" in p_cell:
+            prof_key = "core_unigrams"
+        elif "`ruspell-core.wasm` + полная модель" in p_cell:
+            prof_key = "core_full"
+        else:
+            continue
+        if "Web Worker (1× CPU)" in ctx_cell:
+            ctx_key = "web_worker_1x"
+        elif "Прямой запуск (4× CPU)" in ctx_cell:
+            ctx_key = "main_thread_direct_cpu_4x"
+        else:
+            continue
+        row_id = (prof_key, ctx_key)
+        if row_id in parsed_rows:
+            errors.append(f"cmd/ruspell-wasm/README.md duplicate table row for {prof_key}/{ctx_key}")
+        parsed_rows[row_id] = cells
+
+    sizes = wasm_prof.get("sizes") or {}
+    thin_raw = sizes.get("thin_raw_mb")
+    full_kb = sizes.get("full_model_kb")
+    expected_specs = (
+        ("thin", "web_worker_1x"),
+        ("thin", "main_thread_direct_cpu_4x"),
+        ("core_unigrams", "web_worker_1x"),
+        ("core_unigrams", "main_thread_direct_cpu_4x"),
+        ("core_full", "web_worker_1x"),
+    )
+    for prof_key, ctx_key in expected_specs:
+        entry = (wasm_prof.get(ctx_key) or {}).get(prof_key)
+        if not isinstance(entry, dict):
+            continue
+        label = f"cmd/ruspell-wasm/README.md row [{prof_key} / {ctx_key}]"
+        cells = parsed_rows.get((prof_key, ctx_key))
+        if cells is None:
+            errors.append(f"{label} is missing from browser metrics table")
+            continue
+        if prof_key == "thin" and isinstance(thin_raw, (int, float)):
+            exp_raw = f"`{float(thin_raw):.2f} МиБ` raw"
+            if exp_raw not in cells[0]:
+                errors.append(f"{label} raw size cell={cells[0]!r} missing {exp_raw!r}")
+        if prof_key == "core_full" and isinstance(full_kb, (int, float)):
+            exp_full = f"`{float(full_kb) / 1024.0:.2f} МиБ`"
+            if exp_full not in cells[0]:
+                errors.append(f"{label} model size cell={cells[0]!r} missing {exp_full!r}")
+        wire_kb = entry.get("wire_kb")
+        if isinstance(wire_kb, (int, float)):
+            if prof_key == "thin":
+                exp_wire = f"`{float(wire_kb):.1f} КиБ`"
+            else:
+                exp_wire = f"`{float(wire_kb) / 1024.0:.2f} МиБ` (`{float(wire_kb):.1f} КиБ`)"
+            if cells[1] != exp_wire:
+                errors.append(f"{label} wire cell={cells[1]!r} != {exp_wire!r}")
+        boot_ms = entry.get("boot_ms")
+        if isinstance(boot_ms, (int, float)):
+            exp_boot = f"`{float(boot_ms):.1f} мс`"
+            if cells[3] != exp_boot:
+                errors.append(f"{label} boot_ms cell={cells[3]!r} != {exp_boot!r}")
+        load_ms = entry.get("load_model_ms")
+        if isinstance(load_ms, (int, float)):
+            exp_load = "`0 мс`" if float(load_ms) == 0.0 else f"`{float(load_ms) / 1000.0:.2f} с`"
+            if cells[4] != exp_load:
+                errors.append(f"{label} load_model_ms cell={cells[4]!r} != {exp_load!r}")
+        p50_ms = entry.get("call_p50_ms")
+        if isinstance(p50_ms, (int, float)):
+            exp_p50 = f"`{float(p50_ms):.1f} мс`"
+            if cells[5] != exp_p50:
+                errors.append(f"{label} call_p50_ms cell={cells[5]!r} != {exp_p50!r}")
+        mem_mb = entry.get("wasm_linear_mem_mb")
+        if isinstance(mem_mb, (int, float)):
+            exp_mem = f"`{float(mem_mb):.1f} МиБ`"
+            if cells[6] != exp_mem:
+                errors.append(f"{label} wasm_linear_mem_mb cell={cells[6]!r} != {exp_mem!r}")
+        if ctx_key == "web_worker_1x":
+            max_frame = entry.get("main_thread_max_frame_ms")
+            if isinstance(max_frame, (int, float)):
+                exp_mf = f"`{float(max_frame):.1f} мс`"
+                if cells[7] != exp_mf:
+                    errors.append(f"{label} max_frame cell={cells[7]!r} != {exp_mf!r}")
+        elif cells[7] != "—":
+            errors.append(f"{label} max_frame cell={cells[7]!r} != '—'")
 
 
 def check_changelog(version: str, errors: list[str], root: Path = ROOT) -> None:

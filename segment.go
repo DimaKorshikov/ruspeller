@@ -46,7 +46,7 @@ func (m *unigramModel) suggestHyphenInsertion(q string) (Candidate, bool) {
 				validBoundary = true
 			}
 		}
-		if !validBoundary && k >= 4 && (n-k) >= 4 {
+		if !validBoundary && k >= 4 && (n-k) >= 4 && !isSolidRussianCompoundPrefix(left) {
 			validBoundary = true
 		}
 		if !validBoundary {
@@ -333,6 +333,149 @@ type mergeProposal struct {
 	confidence float64
 }
 
+// isSolidRussianCompoundPrefix returns true for Russian prefixes/first stems of length >= 4
+// whose compounds are normatively solid (PAS Lopatina §116-119, e.g. "полу-" in "полулитром",
+// "аудиоинтервью", "автопроизводитель", "фоторобот"). Deliberately excludes hyphen-productive
+// prefixes such as "мини", "интернет", "онлайн", "смарт", "дизель", "кофе", "машино", color stems,
+// directional stems, and "мало".
+func isSolidRussianCompoundPrefix(left string) bool {
+	switch left {
+	case "полу", "авто", "авиа", "аудио", "видео", "фото", "ультра", "супер", "гипер",
+		"микро", "макро", "мега", "само", "электро", "анти", "квази", "псевдо", "евро",
+		"термо", "гидро", "аэро", "агро", "турбо", "нейро", "крипто", "кибер",
+		"мото", "вело", "кино", "радио", "теле", "медиа", "тепло", "прямо":
+		return true
+	}
+	return false
+}
+
+// verifiedYoMergedWords lists verified common Russian words containing explicit 'ё' that may be
+// produced when merging split fragments containing 'ё'/'Ё' (because model.words folds ё->е and
+// cannot alone distinguish e.g. valid "ещё" from bogus "от слёживания" -> "отслеживания").
+var verifiedYoMergedWords = map[string]struct{}{
+	"ещё": {}, "всё": {}, "придёт": {}, "придётся": {}, "идёт": {},
+	"найдёт": {}, "найдётся": {}, "пойдёт": {}, "пройдёт": {}, "уйдёт": {},
+	"войдёт": {}, "дойдёт": {}, "отойдёт": {}, "подойдёт": {}, "перейдёт": {},
+	"вернётся": {}, "начнётся": {}, "даёт": {}, "даётся": {},
+	"берёт": {}, "берётся": {}, "ведёт": {}, "ведётся": {},
+	"живёт": {}, "зовёт": {}, "несёт": {}, "везёт": {}, "ждёт": {},
+	"поёт": {}, "пьёт": {}, "бьёт": {}, "льёт": {}, "шьёт": {},
+	"вперёд": {}, "наперёд": {}, "вдвоём": {}, "втроём": {},
+	"причём": {}, "нипочём": {}, "почём": {},
+	"зачёт": {}, "расчёт": {}, "учёт": {},
+	"полёт": {}, "самолёт": {}, "вертолёт": {},
+	"приём": {}, "подъём": {}, "объём": {}, "разъём": {},
+	"своём": {}, "твоём": {}, "моём": {},
+}
+
+func isSpaceHTMLEntity(s string) bool {
+	return strings.EqualFold(s, "&nbsp;") || strings.EqualFold(s, "&#160;") || strings.EqualFold(s, "&#xa0;")
+}
+
+func hasCleanMergeLeftBoundary(text string, tokens []token, idx int) bool {
+	start := tokens[idx].ByteStart
+	if start <= 0 {
+		return true
+	}
+	if idx > 0 && tokens[idx-1].Kind == tokTag && tokens[idx-1].ByteEnd == start {
+		tag := tokens[idx-1].Text
+		return (len(tag) > 0 && tag[0] == '<') || isSpaceHTMLEntity(tag)
+	}
+	prevR, _ := utf8.DecodeLastRuneInString(text[:start])
+	if unicode.IsSpace(prevR) {
+		return true
+	}
+	switch prevR {
+	case '(', '[', '{', '«', '„', '“', '"', '\'', '‘', '‚', '—', '–', '•',
+		',', ';', ':', '!', '?', '…':
+		return true
+	}
+	return false
+}
+
+func hasCleanMergeRightBoundary(text string, tokens []token, idx int) bool {
+	end := tokens[idx].ByteEnd
+	if end >= len(text) {
+		return true
+	}
+	if idx+1 < len(tokens) && tokens[idx+1].Kind == tokTag && tokens[idx+1].ByteStart == end {
+		tag := tokens[idx+1].Text
+		return (len(tag) > 0 && tag[0] == '<') || isSpaceHTMLEntity(tag)
+	}
+	nextR, _ := utf8.DecodeRuneInString(text[end:])
+	if unicode.IsSpace(nextR) {
+		return true
+	}
+	switch nextR {
+	case '.', ',', ';', ':', '!', '?', '…', ')', ']', '}', '»', '”', '“', '"', '\'', '’', '‚', '—', '–':
+		return true
+	}
+	return false
+}
+
+func mergeHasExplicitYo(parts ...string) bool {
+	for _, p := range parts {
+		if strings.ContainsAny(p, "ёЁ") {
+			return true
+		}
+	}
+	return false
+}
+
+func restoreMergedYo(merged string, parts ...string) (string, bool) {
+	mr := []rune(merged)
+	idx := 0
+	for _, p := range parts {
+		for _, r := range p {
+			if idx >= len(mr) {
+				return "", false
+			}
+			if (r == 'ё' || r == 'Ё') && mr[idx] == 'е' {
+				mr[idx] = 'ё'
+			}
+			idx++
+		}
+	}
+	if idx != len(mr) {
+		return "", false
+	}
+	return string(mr), true
+}
+
+func styleMergedResult(base string, parts ...string) string {
+	letters := 0
+	allUpper := true
+	for _, p := range parts {
+		for _, r := range p {
+			if unicode.IsLetter(r) {
+				letters++
+				if !unicode.IsUpper(r) {
+					allUpper = false
+				}
+			}
+		}
+	}
+	if letters >= 2 && allUpper {
+		return strings.ToUpper(base)
+	}
+	return preserveCase(parts[0], base)
+}
+
+func formatVerifiedDirectMerge(merged string, parts ...string) (string, bool) {
+	base := merged
+	if mergeHasExplicitYo(parts...) {
+		yoForm, ok := restoreMergedYo(merged, parts...)
+		if !ok {
+			return "", false
+		}
+		if _, verified := verifiedYoMergedWords[yoForm]; !verified {
+			return "", false
+		}
+		base = yoForm
+	}
+	return styleMergedResult(base, parts...), true
+}
+
 // isPlainSpaceBetween returns true iff the text between tokens[a] and tokens[b] is strictly
 // ASCII spaces (no punctuation, newlines, or tabs), keeping merges strictly inside one phrase.
 func isPlainSpaceBetween(text string, a, b token) bool {
@@ -368,6 +511,9 @@ func (e *Engine) tryMergeTokens(
 		return mergeProposal{}, false
 	}
 	t0, t1 := tokens[i], tokens[i+1]
+	if !hasCleanMergeLeftBoundary(text, tokens, i) {
+		return mergeProposal{}, false
+	}
 	if !isPlainSpaceBetween(text, t0, t1) {
 		return mergeProposal{}, false
 	}
@@ -384,7 +530,7 @@ func (e *Engine) tryMergeTokens(
 
 	// 1. 3->1 severely fragmented word ("в ме сте" -> "вместе"):
 	// Requires >= 2 OOV fragments and a high-frequency merged unigram.
-	if i+2 < len(tokens) && isPlainSpaceBetween(text, t1, tokens[i+2]) {
+	if i+2 < len(tokens) && isPlainSpaceBetween(text, t1, tokens[i+2]) && hasCleanMergeRightBoundary(text, tokens, i+2) {
 		t2 := tokens[i+2]
 		if isMergeEligibleToken(e, model, t2, opts, textHasLower, false) {
 			w2 := normalizeKey(t2.Text)
@@ -402,15 +548,21 @@ func (e *Engine) tryMergeTokens(
 				if oovCnt >= 2 {
 					merged3 := w0 + w1 + w2
 					if id, f, ok := model.words.lookup(merged3); ok && id != 0 && f >= 200 {
-						return mergeProposal{
-							spanTokens: 3,
-							corrected:  preserveCase(t0.Text, merged3),
-							confidence: 0.94,
-						}, true
+						if styled, ok := formatVerifiedDirectMerge(merged3, t0.Text, t1.Text, t2.Text); ok {
+							return mergeProposal{
+								spanTokens: 3,
+								corrected:  styled,
+								confidence: 0.94,
+							}, true
+						}
 					}
 				}
 			}
 		}
+	}
+
+	if !hasCleanMergeRightBoundary(text, tokens, i+1) {
+		return mergeProposal{}, false
 	}
 
 	// Compute right context after t1 (if separated by plain space without punctuation)
@@ -426,9 +578,15 @@ func (e *Engine) tryMergeTokens(
 	if w1 == "нибудь" {
 		cand := w0 + "-" + w1
 		if model.isValid(cand) {
+			leftBase := w0
+			if mergeHasExplicitYo(t0.Text) {
+				if restored, ok := restoreMergedYo(w0, t0.Text); ok {
+					leftBase = restored
+				}
+			}
 			return mergeProposal{
 				spanTokens: 2,
-				corrected:  preserveCase(t0.Text, cand),
+				corrected:  styleMergedResult(leftBase+"-"+w1, t0.Text, t1.Text),
 				confidence: 0.96,
 			}, true
 		}
@@ -438,7 +596,7 @@ func (e *Engine) tryMergeTokens(
 		if model.isValid(cand) {
 			return mergeProposal{
 				spanTokens: 2,
-				corrected:  preserveCase(t0.Text, cand),
+				corrected:  styleMergedResult(cand, t0.Text, t1.Text),
 				confidence: 0.95,
 			}, true
 		}
@@ -483,9 +641,13 @@ func (e *Engine) tryMergeTokens(
 				}
 			}
 		}
+		styled, ok := formatVerifiedDirectMerge(merged, t0.Text, t1.Text)
+		if !ok {
+			return mergeProposal{}, false
+		}
 		return mergeProposal{
 			spanTokens: 2,
-			corrected:  preserveCase(t0.Text, merged),
+			corrected:  styled,
 			confidence: 0.92,
 		}, true
 	}
@@ -512,9 +674,13 @@ func (e *Engine) tryMergeTokens(
 	// and the first half is a canonical bound Russian prefix/particle ("ни кого" -> "никого",
 	// "пол часа" -> "полчаса", "до нельзя" -> "донельзя", "из вне" -> "извне").
 	if mFreq >= 500 && model.bigrams.freq(w0, w1) == 0 && isCanonicalMergeLeft(w0, w1) {
+		styled, ok := formatVerifiedDirectMerge(merged, t0.Text, t1.Text)
+		if !ok {
+			return mergeProposal{}, false
+		}
 		return mergeProposal{
 			spanTokens: 2,
-			corrected:  preserveCase(t0.Text, merged),
+			corrected:  styled,
 			confidence: 0.90,
 		}, true
 	}

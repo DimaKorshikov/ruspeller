@@ -1381,9 +1381,20 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 			//  2. English-plausible pure-ASCII collisions ("logitech mx keys s", "keys mx logitech")
 			//     within distance <= 2 along a contiguous plain-space Latin run containing an
 			//     independent Latin anchor (len >= 3). Short tokens ("mx", "s") bridge the run
-			//     but never serve as anchors themselves. Clearly non-English QWERTY words
-			//     ("iphone ntktajy", "samsung xt[jk]", "asus regbnm") are unaffected.
+			//     but never serve as anchors themselves. Comma stops this run.
+			//  3. Non-core 3-char vowelless Latin codes (", xtr, deore xt", "shimano xtr, deore xt",
+			//     "deore xt, xtr"): kept if directly adjacent via plain space to an independent strong
+			//     EN->RU token of length >= 4 ("fg brc pthrfkj", "rjhpbyf lkz hdd"); otherwise cancelled
+			//     when within distance <= 2 (allowing at most one comma separator) of a Latin anchor.
 			if !opts.ByWords && !opts.IgnoreLatin && strongRealLatin > 0 {
+				strongLongENToRU := make([]bool, clauseLen)
+				for i := clauseStart; i < clauseEnd; i++ {
+					d := layoutDecs[i]
+					if d.convert && d.strong && isAllASCII(tokens[i].Text) &&
+						!d.enPlausibleCollision && !d.shortVowellessCollision && d.trimmedEnd >= 4 {
+						strongLongENToRU[i-clauseStart] = true
+					}
+				}
 				isPlainSpaceGap := func(leftIdx, rightIdx int) bool {
 					lt := tokens[leftIdx].Text
 					if len(lt) > 0 {
@@ -1400,6 +1411,44 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					}
 					return true
 				}
+				isPlainSpaceOrSingleCommaGap := func(leftIdx, rightIdx int) bool {
+					lt := tokens[leftIdx].Text
+					tail := ""
+					if d := layoutDecs[leftIdx]; d.convert && d.trimmedEnd > 0 && d.trimmedEnd <= len(lt) {
+						tail = lt[d.trimmedEnd:]
+					} else {
+						end := len(lt)
+						for end > 0 {
+							switch lt[end-1] {
+							case ',', ';', ':', '.', '!', '?':
+								end--
+							default:
+								goto tailDone
+							}
+						}
+					tailDone:
+						tail = lt[end:]
+					}
+					commas := 0
+					for k := 0; k < len(tail); k++ {
+						if tail[k] == ',' {
+							commas++
+						} else {
+							return false
+						}
+					}
+					gap := text[tokens[leftIdx].ByteEnd:tokens[rightIdx].ByteStart]
+					for k := 0; k < len(gap); k++ {
+						switch gap[k] {
+						case ' ', '\t':
+						case ',':
+							commas++
+						default:
+							return false
+						}
+					}
+					return commas <= 1
+				}
 				for i := clauseStart; i < clauseEnd; i++ {
 					dec := layoutDecs[i]
 					if !dec.convert {
@@ -1408,6 +1457,44 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					if dec.trailingPunctOnly && i > clauseStart && latinBridges[i-1-clauseStart] &&
 						len(tokens[i-1].Text) >= 2 && isPlainSpaceGap(i-1, i) {
 						layoutDecs[i] = layoutDecision{}
+						continue
+					}
+					if dec.shortVowellessCollision {
+						adjStrongLong := (i > clauseStart && strongLongENToRU[i-1-clauseStart] && isPlainSpaceGap(i-1, i)) ||
+							(i+1 < clauseEnd && strongLongENToRU[i+1-clauseStart] && isPlainSpaceGap(i, i+1))
+						if adjStrongLong {
+							continue
+						}
+						hasAnchor := false
+						for step := 1; step <= 2 && i-step >= clauseStart; step++ {
+							j := i - step
+							if !isPlainSpaceOrSingleCommaGap(j, j+1) {
+								break
+							}
+							if latinAnchors[j-clauseStart] {
+								hasAnchor = true
+								break
+							}
+							if !latinBridges[j-clauseStart] {
+								break
+							}
+						}
+						for step := 1; !hasAnchor && step <= 2 && i+step < clauseEnd; step++ {
+							j := i + step
+							if !isPlainSpaceOrSingleCommaGap(j-1, j) {
+								break
+							}
+							if latinAnchors[j-clauseStart] {
+								hasAnchor = true
+								break
+							}
+							if !latinBridges[j-clauseStart] {
+								break
+							}
+						}
+						if hasAnchor {
+							layoutDecs[i] = layoutDecision{}
+						}
 						continue
 					}
 					if !dec.enPlausibleCollision {
@@ -1458,9 +1545,18 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 
 			// Pass 2 (strictly scoped to this clause & local neighbors within distance <= 2):
 			// promote short ambiguous EN->RU tokens ("d"->"в", "yf"->"на", "z"->"я")
-			// only when surrounded by strong EN->RU words and NOT preceded by a Cyrillic word
-			// (protects "ось z", "пункт b", "витамин c").
+			// only when reached along EN->RU tokens without crossing Cyrillic, unconverted Latin
+			// (e.g. "fe" in "cvt fe regbnm"), or non-word tokens (tags/URLs/emails), and NOT
+			// preceded by a Cyrillic word (protects "ось z", "пункт b", "витамин c").
 			if !opts.ByWords && !opts.IgnoreLatin && strongENToRU > 0 && strongRealLatin == 0 {
+				isPass2Barrier := func(idx int) bool {
+					t := tokens[idx]
+					if t.Kind != tokWord || hasCyrillic(t.Text) {
+						return true
+					}
+					d := layoutDecs[idx]
+					return !d.convert && !d.ambiguous
+				}
 				for i := clauseStart; i < clauseEnd; i++ {
 					if !layoutDecs[i].ambiguous || layoutDecs[i].convert {
 						continue
@@ -1470,9 +1566,23 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 						continue
 					}
 					nearStrong := false
-					for j := i - 2; j <= i+2; j++ {
-						if j >= clauseStart && j < clauseEnd && j != i && layoutDecs[j].strong && isAllASCII(tokens[j].Text) {
+					for step := 1; step <= 2 && i-step >= clauseStart; step++ {
+						j := i - step
+						if layoutDecs[j].strong && isAllASCII(tokens[j].Text) {
 							nearStrong = true
+							break
+						}
+						if isPass2Barrier(j) {
+							break
+						}
+					}
+					for step := 1; !nearStrong && step <= 2 && i+step < clauseEnd; step++ {
+						j := i + step
+						if layoutDecs[j].strong && isAllASCII(tokens[j].Text) {
+							nearStrong = true
+							break
+						}
+						if isPass2Barrier(j) {
 							break
 						}
 					}
@@ -1488,9 +1598,25 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 	}
 
 	var corrections []Correction
-	var prevNormWord string
+	var prevRepeatText string
+	var prevRepeatEnd int
+	var prevRepeatValid bool
 	var prevCtxWord string
-	var prevEndByte int
+
+	recordUnchangedRepeat := func(tok token) {
+		if tok.Kind != tokWord {
+			prevRepeatValid = false
+			return
+		}
+		_, end, core, _, ok := repeatWordCore(tok)
+		if !ok {
+			prevRepeatValid = false
+			return
+		}
+		prevRepeatText = core
+		prevRepeatEnd = end
+		prevRepeatValid = true
+	}
 
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
@@ -1536,35 +1662,44 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 						Confidence: 1.0,
 						Candidates: []string{styled},
 					})
-					prevNormWord = normalizeKey(styled)
+					prevRepeatValid = false
 					prevCtxWord = normalizeContextToken(styled)
-					prevEndByte = tok.ByteEnd
 					continue
 				}
 			}
 		}
 
-		// 2. Consecutive repeat-word detection ("я полетел на на Кипр")
-		if opts.FindRepeatWords && tok.Kind == tokWord && norm != "" && norm == prevNormWord {
-			between := text[prevEndByte:tok.ByteStart]
-			if strings.TrimSpace(between) == "" {
+		// 2. Consecutive repeat-word detection ("я полетел на на Кипр").
+		// Compares adjacent unchanged word cores separated strictly by horizontal whitespace
+		// (ignoring tokenizer-retained outer ASCII punct like "Parfum," so "Parfum, Parfum,"
+		// is never flagged across a comma, while "Parfum Parfum," reports clean Word="Parfum").
+		// Suppresses ALL_CAPS acronym vs normal case transitions ("ПО по USB", "по ПО"),
+		// distinguishes "все" vs "всё", skips pure numbers ("100 100"), and yields to pending
+		// layout fixes ("ghbdtn ghbdtn" -> "привет привет").
+		if opts.FindRepeatWords && tok.Kind == tokWord && !layoutDecs[i].convert && prevRepeatValid {
+			if coreStart, coreEnd, core, leftRunes, ok := repeatWordCore(tok); ok &&
+				coreStart > prevRepeatEnd && coreStart <= len(text) &&
+				isHorizontalSpaceOnly(text[prevRepeatEnd:coreStart]) &&
+				equalRepeatWords(prevRepeatText, core) &&
+				isAllUpperLetters(prevRepeatText) == isAllUpperLetters(core) {
 				corrections = append(corrections, Correction{
 					Code:       ErrorRepeatWord,
 					Kind:       KindRepeat,
-					Pos:        tok.RunePos,
+					Pos:        tok.RunePos + leftRunes,
 					Row:        tok.Row,
-					Col:        tok.Col,
-					Len:        tok.RuneLen,
-					ByteStart:  tok.ByteStart,
-					ByteEnd:    tok.ByteEnd,
-					Word:       tok.Text,
-					Corrected:  tok.Text,
+					Col:        tok.Col + leftRunes,
+					Len:        utf8.RuneCountInString(core),
+					ByteStart:  coreStart,
+					ByteEnd:    coreEnd,
+					Word:       core,
+					Corrected:  core,
 					Confidence: 1.0,
 					Candidates: nil,
 				})
-				prevNormWord = norm
-				prevCtxWord = normalizeContextToken(tok.Text)
-				prevEndByte = tok.ByteEnd
+				prevRepeatText = core
+				prevRepeatEnd = coreEnd
+				prevRepeatValid = true
+				prevCtxWord = normalizeContextToken(core)
 				continue
 			}
 		}
@@ -1599,17 +1734,15 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 				Confidence: dec.confidence,
 				Candidates: []string{fixed},
 			})
-			prevNormWord = normalizeKey(fixed)
+			prevRepeatValid = false
 			prevCtxWord = normalizeContextToken(fixed)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 
 		// 4. Zero-Harm guardrails before segmentation and typo editing
 		if opts.DisableTypos || model == nil {
-			prevNormWord = norm
+			recordUnchangedRepeat(tok)
 			prevCtxWord = normalizeContextToken(tok.Text)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 
@@ -1632,9 +1765,8 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					Confidence: mp.confidence,
 					Candidates: []string{mp.corrected},
 				})
-				prevNormWord = normalizeKey(mp.corrected)
+				prevRepeatValid = false
 				prevCtxWord = normalizeContextToken(mp.corrected)
-				prevEndByte = lastTok.ByteEnd
 				i += mp.spanTokens - 1
 				continue
 			}
@@ -1642,38 +1774,33 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 
 		prot := e.isProtected(tok, opts, model)
 		if prot != protectNone && prot != protectValidWord {
-			prevNormWord = norm
+			recordUnchangedRepeat(tok)
 			prevCtxWord = normalizeContextToken(tok.Text)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 		if !isPureCyrillicWord(tok.Text) {
-			prevNormWord = norm
+			recordUnchangedRepeat(tok)
 			prevCtxWord = normalizeContextToken(tok.Text)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 		// Zero-Harm orthographic case guards:
 		// 1) Mixed internal case ("опереЖУ", "МакБук") — stylistic stress or CamelCase name
 		if hasMixedInternalCase(tok.Text) {
-			prevNormWord = norm
+			recordUnchangedRepeat(tok)
 			prevCtxWord = normalizeContextToken(tok.Text)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 		// 2) Mid-sentence TitleCase word or quoted single-word proper title («Сильварис», «Алтима»)
 		// in ProfileSafe — proper noun / surname / brand / cultivar name.
 		if opts.Profile == ProfileSafe && ((!atSentenceStart && isTitleCaseWord(tok.Text)) || isQuotedSingleTitle(text, tok)) {
-			prevNormWord = norm
+			recordUnchangedRepeat(tok)
 			prevCtxWord = normalizeContextToken(tok.Text)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 		// 3) Short ALL-CAPS acronym (2..5 runes) inside normal mixed-case text ("РГБ", "МФЦ", "ФНС")
 		if opts.Profile == ProfileSafe && textHasLower && isAllUpperLetters(tok.Text) && tok.RuneLen <= 5 {
-			prevNormWord = norm
+			recordUnchangedRepeat(tok)
 			prevCtxWord = normalizeContextToken(tok.Text)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 
@@ -1698,15 +1825,13 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 						Candidates: []string{styled},
 						Details:    rcands,
 					})
-					prevNormWord = normalizeKey(styled)
+					prevRepeatValid = false
 					prevCtxWord = normalizeContextToken(styled)
-					prevEndByte = tok.ByteEnd
 					continue
 				}
 			}
-			prevNormWord = norm
+			recordUnchangedRepeat(tok)
 			prevCtxWord = normalizeContextToken(tok.Text)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 
@@ -1748,9 +1873,8 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 				Candidates: []string{styled},
 				Details:    []Candidate{hyphCand},
 			})
-			prevNormWord = normalizeKey(styled)
+			prevRepeatValid = false
 			prevCtxWord = normalizeContextToken(styled)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 
@@ -1801,9 +1925,8 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					Freq:  splitCand.bigramCnt,
 				}},
 			})
-			prevNormWord = normalizeKey(splitCand.w2)
+			prevRepeatValid = false
 			prevCtxWord = normalizeContextToken(splitCand.w2)
-			prevEndByte = tok.ByteEnd
 			continue
 		}
 
@@ -1834,16 +1957,14 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 					Candidates: sList,
 					Details:    cands,
 				})
-				prevNormWord = normalizeKey(topStyled)
+				prevRepeatValid = false
 				prevCtxWord = normalizeContextToken(topStyled)
-				prevEndByte = tok.ByteEnd
 				continue
 			}
 		}
 
-		prevNormWord = norm
+		recordUnchangedRepeat(tok)
 		prevCtxWord = normalizeContextToken(tok.Text)
-		prevEndByte = tok.ByteEnd
 	}
 
 	if len(corrections) == 0 {
@@ -1900,6 +2021,69 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		Changed:     changed,
 		Corrections: corrections,
 	}
+}
+
+// repeatWordCore strips outer non-word punctuation retained by the tokenizer for layout detection
+// (e.g. "Parfum," -> "Parfum") while preserving internal hyphens/apostrophes and trailing +/#
+// on letter-bearing tokens ("C++", "C#"). Returns ok=false if no letter rune remains (skips "100 100").
+func repeatWordCore(tok token) (start, end int, core string, leftRunes int, ok bool) {
+	s := tok.Text
+	l := 0
+	for l < len(s) {
+		r, sz := utf8.DecodeRuneInString(s[l:])
+		if isWordCoreRune(r) {
+			break
+		}
+		l += sz
+		leftRunes++
+	}
+	if l >= len(s) {
+		return 0, 0, "", 0, false
+	}
+	hasLetter := false
+	for _, r := range s[l:] {
+		if unicode.IsLetter(r) {
+			hasLetter = true
+			break
+		}
+	}
+	if !hasLetter {
+		return 0, 0, "", 0, false
+	}
+	rEnd := len(s)
+	for rEnd > l {
+		r, sz := utf8.DecodeLastRuneInString(s[l:rEnd])
+		if isWordContinuationRune(r) || r == '+' || r == '#' {
+			break
+		}
+		rEnd -= sz
+	}
+	if rEnd <= l {
+		return 0, 0, "", 0, false
+	}
+	return tok.ByteStart + l, tok.ByteStart + rEnd, s[l:rEnd], leftRunes, true
+}
+
+func isHorizontalSpaceOnly(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r != ' ' && r != '\t' && r != '\u00a0' {
+			return false
+		}
+	}
+	return true
+}
+
+func equalRepeatWords(a, b string) bool {
+	if strings.ContainsRune(a, '\u2011') {
+		a = strings.ReplaceAll(a, "\u2011", "-")
+	}
+	if strings.ContainsRune(b, '\u2011') {
+		b = strings.ReplaceAll(b, "\u2011", "-")
+	}
+	return strings.EqualFold(a, b)
 }
 
 func countUTF16CodeUnits(s string) int {

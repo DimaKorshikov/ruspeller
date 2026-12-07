@@ -288,14 +288,14 @@ func TestV051LayoutBoundariesAndFeedback(t *testing.T) {
 		}
 	}
 
-	// Open Core boundary: narrow commercial brand token stays out of public vocab and is protected via WithWhitelist.
-	if eng.InVocab("канин") {
-		t.Errorf("InVocab(канин) = true, want false (commercial brand belongs to external WithWhitelist)")
+	// Open Core boundary: custom brand-like token (synthetic example) stays out of public vocab and is protected via WithWhitelist.
+	if eng.InVocab("нордекс") {
+		t.Errorf("InVocab(нордекс) = true, want false (custom brand belongs to external WithWhitelist)")
 	}
-	wlEng := eng.WithWhitelist("канин")
-	brandQuery := "корм для кошек сухой роял канин"
+	wlEng := eng.WithWhitelist("нордекс")
+	brandQuery := "корм для питомцев сухой нордекс"
 	if got := wlEng.Fix(brandQuery); got != brandQuery {
-		t.Errorf("WithWhitelist(канин).Fix(%q) = %q, want unchanged", brandQuery, got)
+		t.Errorf("WithWhitelist(нордекс).Fix(%q) = %q, want unchanged", brandQuery, got)
 	}
 
 	// Positive typo controls: unchanged sentence-start & long multi-typo recovery.
