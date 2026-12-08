@@ -90,12 +90,16 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
         ("noop", "No-Op (оставить ввод)", False),
     ]
     rows = [(k, lbl, main, models[k]) for k, lbl, main in order if k in models]
+    has_reused = any(bool(m.get("reused")) for _, _, _, m in rows)
+    reused_dates = sorted(
+        {str(m.get("measured_date") or "").strip() for _, _, _, m in rows if m.get("reused")} - {""}
+    )
 
     W = 960
     row_h = 36
     hy = 92
     start_y = hy + 20
-    H = start_y + len(rows) * row_h + 46
+    H = start_y + len(rows) * row_h + (62 if has_reused else 46)
 
     pill_txt = f"Safe: Broken {ru['ruspellru']['broken_rate_pct']:.2f}% · {int(round(ru['words_per_sec']/1000.0))}k слов/с"
 
@@ -144,7 +148,8 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
 
         name_col = t["accent"] if is_main else t["ink"]
         fw = "700" if is_main else "500"
-        out.append(f'<text x="30" y="{y+18}" font-family="{FONT}" font-size="11.8" font-weight="{fw}" fill="{name_col}">{esc(label)}</text>')
+        disp_label = f"{label} †" if m.get("reused") else label
+        out.append(f'<text x="30" y="{y+18}" font-family="{FONT}" font-size="11.8" font-weight="{fw}" fill="{name_col}">{esc(disp_label)}</text>')
 
         # RUSpellRU F1 bar
         out.append(f'<rect x="{bar_x}" y="{y+5}" width="{bar_max_w}" height="18" rx="4" fill="{t["grid"]}"/>')
@@ -190,13 +195,39 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
         rss_col = t["accent"] if is_main else (t["muted"] if rss > 110 else t["ink"])
         out.append(f'<text x="{col_rss}" y="{y+18}" text-anchor="middle" font-family="{MONO}" font-size="10.8" font-weight="{fw}" fill="{rss_col}">{rss_txt}</text>')
 
-    fy = H - 16
+    fy = H - (32 if has_reused else 16)
     out.append(
         f'<text x="28" y="{fy}" font-family="{FONT}" font-size="9.8" fill="{t["muted"]}">'
         f'*Broken Rate — порча чистых слов на RUSpellRU (&lt; 0.5%). '
         f'RSS ruspell после загрузки: {env["load_rss_mb"]:.1f} МиБ (Heap {env["heap_alloc_mb"]:.1f} МиБ). '
         f'JamSpell: отказ SWIG на Python 3.12.</text>'
     )
+    if has_reused:
+        dates_s = ", ".join(reused_dates) if reused_dates else "предыдущего прогона"
+        req_fp = {
+            "noop": ("python",),
+            "symspell_ru50k": ("package", "dict_sha256"),
+            "hunspell_ru": ("package", "aff_sha256", "dic_sha256"),
+            "pyspellchecker": ("package", "dict_sha256"),
+            "autocorrect": ("package", "dict_sha256"),
+        }
+        all_fp_ok = all(
+            isinstance(m.get("cache_fingerprint"), dict)
+            and k in req_fp
+            and all(isinstance(m["cache_fingerprint"].get(rk), str) and bool(m["cache_fingerprint"][rk]) for rk in req_fp[k])
+            for k, _, _, m in rows
+            if m.get("reused")
+        )
+        scope_txt = (
+            "версии и SHA-256 словарей/наборов проверены"
+            if all_fp_ok
+            else "проверен SHA-256 наборов, без ист. хеша словарей"
+        )
+        out.append(
+            f'<text x="28" y="{fy + 16}" font-family="{FONT}" font-size="9.5" fill="{t["muted"]}">'
+            f'† Перенесено с {esc(dates_s)} (--reuse-rivals, {scope_txt}); '
+            f'свежие: {esc(str(results.get("date", "")))}. Скорости не синхронны.</text>'
+        )
     out.append("</svg>")
     return "\n".join(out) + "\n"
 

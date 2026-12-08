@@ -973,6 +973,32 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
         self.assertEqual([c for c in self.sp.check("C C#", find_repeat_words=True).corrections if c.kind == "repeat"], [])
         self.assertEqual([c.word for c in self.sp.check("C# C#,", find_repeat_words=True).corrections if c.kind == "repeat"], ["C#"])
 
+    def test_v053_feedback_and_rulemma_v080_lexicon(self) -> None:
+        keep_cases = (
+            "Профессор медуниверситета выступил на конференции",
+            "За неделю в травмпункт областной больницы обратились 390 пациентов",
+            "медвуз",
+            "медвуза",
+            "медвузы",
+            "медколледжем",
+            "ветклиника",
+            "онкоцентр",
+            "кардиоцентр",
+            "медсправок",
+            "медорганизаций",
+            "Турлов не видит существенного риска делистинга",
+            "Бернем предложил новый план благоустройства",
+            "биотин пребиотики пробиотики метабиотик деним алоказия полосит направленно",
+        )
+        for prof in ("safe", "balanced"):
+            for text in keep_cases:
+                res = self.sp.check(text, profile=prof)
+                self.assertFalse(res.changed, f"profile={prof} changed {text!r} -> {res.corrected!r}")
+            self.assertEqual(self.sp.fix("купитьтелефон", profile=prof), "купить телефон")
+            self.assertEqual(self.sp.fix("макасины для девочки", profile=prof), "мокасины для девочки")
+        for good in ("медуниверситета", "травмпункт", "медвуз", "турлов", "бернем", "пробиотики", "направленно"):
+            self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
+
 
 if __name__ == "__main__":
     unittest.main()

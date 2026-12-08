@@ -18,6 +18,8 @@ import argparse
 import difflib
 import gzip
 import hashlib
+import importlib.metadata
+import importlib.util
 import json
 import math
 import multiprocessing
@@ -50,6 +52,115 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _dist_version(dist_name: str) -> str:
+    try:
+        return importlib.metadata.version(dist_name)
+    except importlib.metadata.PackageNotFoundError:
+        return ""
+
+
+def _package_file_sha256(dist_name: str, suffix: str, *, module_name: str | None = None) -> str:
+    try:
+        dist = importlib.metadata.distribution(dist_name)
+        for f in dist.files or ():
+            if str(f).replace("\\", "/").endswith(suffix):
+                p = Path(dist.locate_file(f))
+                if p.is_file():
+                    return sha256_file(p)
+    except Exception:
+        pass
+    try:
+        spec = importlib.util.find_spec(module_name or dist_name)
+        if spec and spec.origin:
+            cand = Path(spec.origin).resolve().parent / suffix
+            if cand.is_file():
+                return sha256_file(cand)
+    except Exception:
+        pass
+    return ""
+
+
+REQUIRED_RIVAL_FP_KEYS: dict[str, tuple[str, ...]] = {
+    "noop": ("python",),
+    "symspell_ru50k": ("package", "dict_sha256"),
+    "hunspell_ru": ("package", "aff_sha256", "dic_sha256"),
+    "pyspellchecker": ("package", "dict_sha256"),
+    "autocorrect": ("package", "dict_sha256"),
+}
+
+
+def is_complete_rival_fingerprint(key: str, fp: object) -> bool:
+    req = REQUIRED_RIVAL_FP_KEYS.get(key)
+    if not req or not isinstance(fp, dict):
+        return False
+    return all(isinstance(fp.get(k), str) and bool(fp[k]) for k in req)
+
+
+def rival_cache_fingerprint(key: str) -> dict[str, str] | None:
+    """Return complete deterministic version + dictionary fingerprint for cacheable external rivals,
+    or None if any required dictionary SHA-256 cannot be computed."""
+    if key == "noop":
+        return {"python": platform.python_version()}
+    if key == "symspell_ru50k":
+        p = DATA_DIR / "symspell_ru_50k.txt"
+        ver = _dist_version("symspellpy")
+        if not ver or not p.is_file():
+            return None
+        return {"package": f"symspellpy=={ver}", "dict_sha256": sha256_file(p)}
+    if key == "hunspell_ru":
+        aff, dic = DATA_DIR / "ru_RU.aff", DATA_DIR / "ru_RU.dic"
+        ver = _dist_version("spylls")
+        if not ver or not aff.is_file() or not dic.is_file():
+            return None
+        return {
+            "package": f"spylls=={ver}",
+            "aff_sha256": sha256_file(aff),
+            "dic_sha256": sha256_file(dic),
+        }
+    if key == "pyspellchecker":
+        ver = _dist_version("pyspellchecker")
+        d_sha = _package_file_sha256("pyspellchecker", "resources/ru.json.gz", module_name="spellchecker")
+        if not ver or not d_sha:
+            return None
+        return {"package": f"pyspellchecker=={ver}", "dict_sha256": d_sha}
+    if key == "autocorrect":
+        ver = _dist_version("autocorrect")
+        d_sha = _package_file_sha256("autocorrect", "data/ru.tar.gz", module_name="autocorrect")
+        if not ver or not d_sha:
+            return None
+        return {"package": f"autocorrect=={ver}", "dict_sha256": d_sha}
+    return None
+
+
+def select_reusable_rivals(
+    prev: dict,
+    dataset_hashes: dict[str, str],
+    fp_fn=rival_cache_fingerprint,
+) -> dict[str, dict]:
+    """Select external rival rows safe to reuse under --reuse-rivals.
+    Requires matching evaluator_version, dataset_sha256, and complete matching cache_fingerprint."""
+    cached: dict[str, dict] = {}
+    if prev.get("evaluator_version") != EVALUATOR_VERSION or prev.get("dataset_sha256") != dataset_hashes:
+        return cached
+    prev_date = str(prev.get("date") or "")
+    for m in prev.get("models", []):
+        mkey = str(m.get("key") or "")
+        if m.get("status") != "ok" or mkey not in REQUIRED_RIVAL_FP_KEYS:
+            continue
+        cur_fp = fp_fn(mkey)
+        prev_fp = m.get("cache_fingerprint")
+        if (
+            is_complete_rival_fingerprint(mkey, cur_fp)
+            and is_complete_rival_fingerprint(mkey, prev_fp)
+            and prev_fp == cur_fp
+        ):
+            reused_entry = dict(m)
+            reused_entry["reused"] = True
+            reused_entry["measured_date"] = str(m.get("measured_date") or prev_date)
+            cached[mkey] = reused_entry
+    return cached
 
 
 def load_jsonl(path: Path) -> list[dict]:
@@ -689,6 +800,27 @@ def render_results_md(report: dict) -> str:
         "",
         f"Методика: пословная оценка `Precision / Recall / F1` (регистр и `ё→е` свёрнуты, пунктуация не штрафуется, соседние 1-к-1 замены оцениваются независимо), с раздельным учётом **`Broken Rate`** (доля испорченных изначально чистых исходных слов, строго в `0..100%`), **`extra_insertions`** (лишние вставки вне ошибок) и `wrong_fix` (неверная замена на опечатке). Проверено пересечение наборов: **`{ov['ruspellgold_in_multidomain']}/{ov['ruspellgold_total']}` (`{ov['overlap_pct']:.1f}%`)** пар `RuSpellGold` входят в `MultidomainGold` (не усредняются); {train_overlap_str}.",
         "",
+    ]
+
+    reused_rows = [m for m in report["models"] if m.get("status") == "ok" and m.get("reused")]
+    reused_dates = sorted({str(m.get("measured_date") or "").strip() for m in reused_rows} - {""})
+    if reused_rows:
+        dates_s = ", ".join(f"`{d}`" for d in reused_dates) if reused_dates else "предыдущего прогона"
+        all_fp_ok = all(is_complete_rival_fingerprint(str(m.get("key") or ""), m.get("cache_fingerprint")) for m in reused_rows)
+        if all_fp_ok:
+            fp_note = "подтверждено совпадение версий пакетов, SHA-256 словарей и тестовых датасетов"
+        else:
+            fp_note = (
+                "проверены версия оценщика и SHA-256 тестовых датасетов; "
+                "исторический `cache_fingerprint` словарей конкурентов в исходном отчёте отсутствовал, "
+                "поэтому при следующем `--reuse-rivals` эти строки будут переизмерены автоматически"
+            )
+        lines += [
+            f"> **Переиспользованные строки (`--reuse-rivals`):** строки, отмеченные `†`, перенесены из прогона {dates_s} без повторного запуска ({fp_note}); остальные строки измерены `{report['date']}`. Абсолютные скорости разных дат не отражают синхронный замер под одинаковой фоновой нагрузкой CPU.",
+            "",
+        ]
+
+    lines += [
         "| Движок | `RUSpellRU` P / R / **F1** | `RUSpellRU` Broken | `MultidomainGold` P / R / **F1** | `Multidomain` Broken | `RuSpellGold` *(подмножество)* F1 | Старт | Пик RSS | Скорость (`слов/с`) |",
         "|---|---|---:|---|---:|---:|---:|---:|---:|",
     ]
@@ -710,8 +842,9 @@ def render_results_md(report: dict) -> str:
         sp_s = "—" if m.get("key") == "noop" else fmt_int(m["words_per_sec"])
         if m.get("speed_sample_sentences"):
             sp_s += f" *(на {m['speed_sample_sentences']} стр.)*"
+        model_lbl = f"{m['model']} †" if m.get("reused") else m["model"]
         lines.append(
-            f"| {m['model']} | {r1_s} | {r1_b_exact:.2f}% | {r2_s} | {r2_b} | {r3_f1} | "
+            f"| {model_lbl} | {r1_s} | {r1_b_exact:.2f}% | {r2_s} | {r2_b} | {r3_f1} | "
             f"{m['load_ms']:.0f} мс | {m['peak_rss_mb']:.1f} МиБ | {sp_s} |"
         )
 
@@ -1010,6 +1143,8 @@ def main() -> int:
             "key": key,
             "model": label,
             "status": "ok",
+            "measured_date": time.strftime("%Y-%m-%d"),
+            "reused": False,
             "disk_mb": round(res["disk_mb"], 2),
             "load_ms": round(res["load_ms"], 1),
             "heap_alloc_mb": round(res["heap_alloc_mb"], 2),
@@ -1064,13 +1199,11 @@ def main() -> int:
         )
 
     # 4. Run Python rivals in isolated subprocesses (or reuse unchanged external rivals if --reuse-rivals)
+    run_date = time.strftime("%Y-%m-%d")
     cached_rivals: dict[str, dict] = {}
     if args.reuse_rivals and RESULTS_JSON.exists():
         prev = json.loads(RESULTS_JSON.read_text(encoding="utf-8"))
-        if prev.get("evaluator_version") == EVALUATOR_VERSION and prev.get("dataset_sha256") == dataset_hashes:
-            for m in prev.get("models", []):
-                if m.get("status") == "ok" and m.get("key") not in ("ruspell_safe", "ruspell_balanced", "symspell_same_dict", "symspell_compound"):
-                    cached_rivals[m["key"]] = m
+        cached_rivals = select_reusable_rivals(prev, dataset_hashes)
 
     py_rivals = [
         ("noop", all_sources, 60),
@@ -1083,7 +1216,7 @@ def main() -> int:
     ]
     for key, src_batch, tout in py_rivals:
         if key in cached_rivals:
-            print(f"[bench] Reusing cached external rival: {key}")
+            print(f"[bench] Reusing cached external rival: {key} (from {cached_rivals[key].get('measured_date')})")
             models_out.append(cached_rivals[key])
             continue
         print(f"[bench] Running {key} ({len(src_batch)} sentences)...")
@@ -1100,6 +1233,8 @@ def main() -> int:
             "key": key,
             "model": res["model"],
             "status": "ok",
+            "measured_date": run_date,
+            "reused": False,
             "disk_mb": res["disk_mb"],
             "load_ms": res["load_ms"],
             "load_rss_mb": res["load_rss_mb"],
@@ -1114,6 +1249,9 @@ def main() -> int:
         }
         if res.get("speed_sample_sentences"):
             entry["speed_sample_sentences"] = res["speed_sample_sentences"]
+        cur_fp = rival_cache_fingerprint(key)
+        if cur_fp:
+            entry["cache_fingerprint"] = cur_fp
         models_out.append(entry)
         s2_str = f"Multi P={s2['precision']} R={s2['recall']} F1={s2['f1']} Broken={s2['broken_rate_pct']}%" if s2 else "Multi=skipped(slow)"
         print(

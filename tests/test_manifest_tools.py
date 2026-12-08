@@ -447,6 +447,115 @@ class TestManifestAndModelTools(unittest.TestCase):
                 f"Layer-2-only form {protected_only!r} must NOT enter Layer 1 SymSpell unigrams",
             )
 
+    def test_strict_layer2_surnames_never_enter_unigrams(self) -> None:
+        build_mod = _load_build_model_module()
+        strict_set = set(build_mod.STRICT_LAYER2_SURNAMES)
+        for required in (
+            "турлов", "турлова", "турлову", "турловым", "турлове",
+            "бернем", "бернема", "бернему", "бернемом", "бернеме",
+        ):
+            self.assertIn(required, strict_set)
+
+        # Even when a protected surname overlaps with modern_words or oc_clean with high corpus
+        # frequency and max_unigrams=1, partition_model_layers MUST exclude it from Layer 1
+        # and emit it strictly into Layer 2 valid_words.
+        uni_out, val_out, _ = build_mod.partition_model_layers(
+            primary_raw={"бернем": 315, "турлов": 68},
+            oc_clean={"турлов"},
+            oc_hyph=set(),
+            oc_decl_abbr=set(),
+            modern_words={"бернем"},
+            builtin_abbrevs={"бернем", "турлов"},
+            builtin_tech_floors={},
+            blacklist=set(),
+            strict_layer2_forms=strict_set,
+            max_unigrams=1,
+            min_valid_count=2,
+        )
+        self.assertEqual(uni_out, [])
+        val_names = set(val_out)
+        self.assertIn("бернем", val_names)
+        self.assertIn("турлов", val_names)
+
+        # Verify all STRICT_LAYER2_SURNAMES forms in shipped model/ are strictly Layer 2 only
+        # (streaming valid_words.fc.gz to avoid retaining all ~3M forms in memory).
+        with gzip.open(ROOT / "model" / "unigrams.tsv.gz", "rt", encoding="utf-8") as f:
+            shipped_uni_hits = {
+                w
+                for line in f
+                if line and not line.startswith("#")
+                for w in (line.split("\t", 1)[0],)
+                if w in strict_set
+            }
+        found_val: set[str] = set()
+        prev = ""
+        with gzip.open(ROOT / "model" / "valid_words.fc.gz", "rt", encoding="utf-8") as f:
+            for line in f:
+                s = line.rstrip("\n")
+                if not s or s.startswith("#"):
+                    continue
+                idx = 0
+                while idx < len(s) and "0" <= s[idx] <= "9":
+                    idx += 1
+                w = prev[: int(s[:idx])] + s[idx:]
+                if w in strict_set:
+                    found_val.add(w)
+                prev = w
+        self.assertEqual(shipped_uni_hits, set(), f"strict Layer-2 surnames leaked into Layer 1: {sorted(shipped_uni_hits)}")
+        self.assertEqual(found_val, strict_set, f"missing strict Layer-2 surnames in valid_words.fc.gz: {sorted(strict_set - found_val)}")
+
+    def test_reuse_rivals_rejects_incomplete_or_missing_fingerprints(self) -> None:
+        spec = importlib.util.spec_from_file_location("compare_models_mod", ROOT / "benchmarks" / "compare_models.py")
+        cm = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(cm)
+
+        ds_hashes = {"ruspellru": "abc", "multidomain": "def"}
+        prev = {
+            "date": "2026-12-07",
+            "evaluator_version": cm.EVALUATOR_VERSION,
+            "dataset_sha256": ds_hashes,
+            "models": [
+                # Both previous and current lack dict_sha256 -> MUST NOT be reused
+                {"key": "pyspellchecker", "status": "ok", "cache_fingerprint": {"package": "pyspellchecker==0.9.1"}},
+                {"key": "autocorrect", "status": "ok", "cache_fingerprint": {"package": "autocorrect==2.6.1"}},
+                # Legacy row with no cache_fingerprint -> MUST NOT be reused
+                {"key": "hunspell_ru", "status": "ok"},
+                # Complete matching fingerprint -> MAY be reused with measured_date preserved
+                {"key": "symspell_ru50k", "status": "ok", "cache_fingerprint": {"package": "symspellpy==6.10.2", "dict_sha256": "deadbeef"}},
+                # Complete non-matching fingerprint -> MUST NOT be reused
+                {"key": "noop", "status": "ok", "cache_fingerprint": {"python": "3.11.0"}},
+            ],
+        }
+
+        def fake_fp(key: str):
+            return {
+                "pyspellchecker": {"package": "pyspellchecker==0.9.1"},
+                "autocorrect": {"package": "autocorrect==2.6.1"},
+                "hunspell_ru": {"package": "spylls==0.1.7", "aff_sha256": "aa", "dic_sha256": "bb"},
+                "symspell_ru50k": {"package": "symspellpy==6.10.2", "dict_sha256": "deadbeef"},
+                "noop": {"python": "3.12.3"},
+            }.get(key)
+
+        reused = cm.select_reusable_rivals(prev, ds_hashes, fp_fn=fake_fp)
+        self.assertEqual(set(reused.keys()), {"symspell_ru50k"})
+        self.assertTrue(reused["symspell_ru50k"]["reused"])
+        self.assertEqual(reused["symspell_ru50k"]["measured_date"], "2026-12-07")
+        self.assertFalse(cm.is_complete_rival_fingerprint("pyspellchecker", {"package": "pyspellchecker==0.9.1"}))
+        self.assertFalse(cm.is_complete_rival_fingerprint("autocorrect", {"package": "autocorrect==2.6.1"}))
+
+        # Patch _package_file_sha256 to simulate missing dict file -> rival_cache_fingerprint returns None
+        orig_hash = cm._package_file_sha256
+        orig_ver = cm._dist_version
+        try:
+            cm._package_file_sha256 = lambda *a, **kw: ""
+            cm._dist_version = lambda name: "1.0.0"
+            self.assertIsNone(cm.rival_cache_fingerprint("pyspellchecker"))
+            self.assertIsNone(cm.rival_cache_fingerprint("autocorrect"))
+        finally:
+            cm._package_file_sha256 = orig_hash
+            cm._dist_version = orig_ver
+
 
 if __name__ == "__main__":
     unittest.main()

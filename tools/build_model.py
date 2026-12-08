@@ -148,6 +148,9 @@ MUST_BE_VALID = (
     "полулитром",
     "мокасины",
     "подтоплений",
+    "медуниверситета",
+    "травмпункт",
+    "медвуз",
 )
 
 # Extra curated SI/IT units (Unicode CLDR 49) & high-utility technical words
@@ -344,9 +347,11 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "войс", "войса", "войсу", "войсом", "войсе",
     "войсы", "войсов", "войсам", "войсами", "войсах",
     "войс-чат", "войс-чата", "войс-чате",
-    # Public surnames well-attested in written Russian media (Layer 2 protection only)
+    # Public surnames well-attested in written Russian media (strictly Layer 2 only — see STRICT_LAYER2_SURNAMES)
     "маск", "маском",
     "мерц", "мерца", "мерцу", "мерцем", "мерце",
+    "турлов", "турлова", "турлову", "турловым", "турлове",
+    "бернем", "бернема", "бернему", "бернемом", "бернеме",
     # Audited everyday, culinary, chemical, orthographic & federal agency paradigms (v0.5.2, Layer 2 only)
     "подтоплений", "подтоплениям", "подтоплениями", "подтоплениях",
     "слеживание", "слеживания", "слеживанию", "слеживанием", "слеживании",
@@ -399,9 +404,57 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "роспотребнадзор", "роспотребнадзора", "роспотребнадзору", "роспотребнадзором", "роспотребнадзоре",
     "роскомнадзора", "роскомнадзору", "роскомнадзором", "роскомнадзоре",
     "рособрнадзор", "рособрнадзора", "рособрнадзору", "рособрнадзором", "рособрнадзоре",
+    # Audited compound medical, veterinary & educational nouns absent from OpenCorpora (v0.5.3, Layer 2 only)
+    "медуниверситет", "медуниверситета", "медуниверситету", "медуниверситетом", "медуниверситете",
+    "медуниверситеты", "медуниверситетов", "медуниверситетам", "медуниверситетами", "медуниверситетах",
+    "травмпункт", "травмпункта", "травмпункту", "травмпунктом", "травмпункте",
+    "травмпункты", "травмпунктов", "травмпунктам", "травмпунктами", "травмпунктах",
+    "медвуз", "медвуза", "медвузу", "медвузом", "медвузе",
+    "медвузы", "медвузов", "медвузам", "медвузами", "медвузах",
+    "медколледж", "медколледжа", "медколледжу", "медколледжем", "медколледже",
+    "медколледжи", "медколледжей", "медколледжам", "медколледжами", "медколледжах",
+    "педколледж", "педколледжа", "педколледжу", "педколледжем", "педколледже",
+    "педколледжи", "педколледжей", "педколледжам", "педколледжами", "педколледжах",
+    "агроуниверситет", "агроуниверситета", "агроуниверситету", "агроуниверситетом", "агроуниверситете",
+    "агроуниверситеты", "агроуниверситетов", "агроуниверситетам", "агроуниверситетами", "агроуниверситетах",
+    "техуниверситет", "техуниверситета", "техуниверситету", "техуниверситетом", "техуниверситете",
+    "техуниверситеты", "техуниверситетов", "техуниверситетам", "техуниверситетами", "техуниверситетах",
+    "ветклиника", "ветклиники", "ветклинике", "ветклинику", "ветклиникой", "ветклиникою",
+    "ветклиник", "ветклиникам", "ветклиниками", "ветклиниках",
+    "ветстанция", "ветстанции", "ветстанцию", "ветстанцией", "ветстанциею",
+    "ветстанций", "ветстанциям", "ветстанциями", "ветстанциях",
+    "стоматклиника", "стоматклиники", "стоматклинике", "стоматклинику", "стоматклиникой", "стоматклиникою",
+    "стоматклиник", "стоматклиникам", "стоматклиниками", "стоматклиниках",
+    "онкоцентр", "онкоцентра", "онкоцентру", "онкоцентром", "онкоцентре",
+    "онкоцентры", "онкоцентров", "онкоцентрам", "онкоцентрами", "онкоцентрах",
+    "кардиоцентр", "кардиоцентра", "кардиоцентру", "кардиоцентром", "кардиоцентре",
+    "кардиоцентры", "кардиоцентров", "кардиоцентрам", "кардиоцентрами", "кардиоцентрах",
+    "психдиспансер", "психдиспансера", "психдиспансеру", "психдиспансером", "психдиспансере",
+    "психдиспансеры", "психдиспансеров", "психдиспансерам", "психдиспансерами", "психдиспансерах",
+    "наркодиспансер", "наркодиспансера", "наркодиспансеру", "наркодиспансером", "наркодиспансере",
+    "наркодиспансеры", "наркодиспансеров", "наркодиспансерам", "наркодиспансерами", "наркодиспансерах",
+    "медкарта", "медкарты", "медкарте", "медкарту", "медкартой", "медкартою",
+    "медкарт", "медкартам", "медкартами", "медкартах",
+    "медсправка", "медсправки", "медсправке", "медсправку", "медсправкой", "медсправкою",
+    "медсправок", "медсправкам", "медсправками", "медсправках",
+    "медстраховка", "медстраховки", "медстраховке", "медстраховку", "медстраховкой", "медстраховкою",
+    "медстраховок", "медстраховкам", "медстраховками", "медстраховках",
+    "медорганизация", "медорганизации", "медорганизацию", "медорганизацией", "медорганизациею",
+    "медорганизаций", "медорганизациям", "медорганизациями", "медорганизациях",
+    "санпропускник", "санпропускника", "санпропускнику", "санпропускником", "санпропускнике",
+    "санпропускники", "санпропускников", "санпропускникам", "санпропускниками", "санпропускниках",
     "вк", "тг", "ютуб", "рутуб", "телега", "телеграм", "ватсап", "вайбер", "гугл", "яндекс",
     "авито", "сбер", "сбербанк", "втб", "тинькофф", "тбанк", "альфабанк", "вайлдберриз",
     "айфон", "айпад", "макбук", "андроид", "виндовс", "линукс", "гитхаб", "докер", "питон",
+)
+
+# Public surnames guaranteed to stay strictly in Layer 2 valid_words.fc.gz
+# (never promoted into Layer 1 SymSpell unigrams even if overlapping with external lexicons).
+STRICT_LAYER2_SURNAMES: tuple[str, ...] = (
+    "маск", "маском",
+    "мерц", "мерца", "мерцу", "мерцем", "мерце",
+    "турлов", "турлова", "турлову", "турловым", "турлове",
+    "бернем", "бернема", "бернему", "бернемом", "бернеме",
 )
 
 
@@ -553,14 +606,15 @@ def partition_model_layers(
     builtin_tech_floors: dict[str, int],
     blacklist: set[str],
     *,
+    strict_layer2_forms: set[str] | None = None,
     max_unigrams: int,
     min_valid_count: int,
 ) -> tuple[list[tuple[str, int]], list[str], int]:
     """Partition verified vocabulary into Layer 1 (top-N SymSpell unigrams) and Layer 2
     (disjoint protective valid_words), strictly excluding `strict_layer2` forms (`oc_decl_abbr`
-    outside `oc_clean`) from Layer 1 even when they also appear in `--modern-words-tsv` with
-    high corpus frequency."""
-    strict_layer2 = (oc_decl_abbr - oc_clean) - blacklist
+    outside `oc_clean`, plus explicit `strict_layer2_forms` such as public surnames) from Layer 1
+    even when they also appear in `--modern-words-tsv` or `oc_clean` with high corpus frequency."""
+    strict_layer2 = ((oc_decl_abbr - oc_clean) | (strict_layer2_forms or set())) - blacklist
     verified: dict[str, int] = {}
     rejected_non_oc = 0
 
@@ -595,7 +649,7 @@ def partition_model_layers(
         raise ValueError(f"strict Layer-2 forms leaked into Layer 1 unigrams: {leaked_layer2[:5]}")
 
     valid_only_set = (
-        oc_clean | oc_hyph | oc_decl_abbr | modern_words | builtin_abbrevs
+        oc_clean | oc_hyph | oc_decl_abbr | strict_layer2 | modern_words | builtin_abbrevs
     ) - unigram_set - blacklist
     valid_only = sorted(valid_only_set, key=lambda s: s.encode("utf-8"))
     return unigrams, valid_only, rejected_non_oc
@@ -810,7 +864,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
-    parser.add_argument("--modern-words-version", default="2026.12.9", help="Provenance version tag for rulemma modern Russian lexicon")
+    parser.add_argument("--modern-words-version", default="2026.12.10", help="Provenance version tag for rulemma modern Russian lexicon")
     parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")
@@ -878,6 +932,7 @@ def main() -> int:
         builtin_abbrevs=set(BUILTIN_CLEAN_ABBREVS),
         builtin_tech_floors=BUILTIN_CLEAN_TECH_WORDS,
         blacklist=blacklist,
+        strict_layer2_forms=set(STRICT_LAYER2_SURNAMES),
         max_unigrams=args.max_unigrams,
         min_valid_count=args.min_valid_count,
     )
