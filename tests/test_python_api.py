@@ -999,6 +999,55 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
         for good in ("медуниверситета", "травмпункт", "медвуз", "турлов", "бернем", "пробиотики", "направленно"):
             self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
 
+    def test_v054_feedback_and_rulemma_v081_lexicon(self) -> None:
+        keep_cases = (
+            "воздухан",
+            "воздухана",
+            "воздухане",
+            "воздуханами",
+            "воздуханах",
+            "В обсуждении классической пьесы героя назвали воздуханом",
+            "Программа здоровьесбережения школьников стартует осенью",
+            "здоровьесберегающих",
+            "Меры семьесбережения обсудили на региональном форуме",
+            "семьесберегающие",
+            "народосбережения",
+            "народосберегающих",
+            "теплосбережения",
+            "теплосберегающей",
+            "водосбережения",
+            "водосберегающих",
+            "природосбережения",
+            "Филиппо: разговор Макрона и Бернема указывает на стремление к эскалации",
+            "Тимати, Басков и Билан выступили на концерте",
+            "мист",
+            "мистов",
+        )
+        for prof in ("safe", "balanced"):
+            for text in keep_cases:
+                res = self.sp.check(text, profile=prof)
+                self.assertFalse(res.changed, f"profile={prof} changed {text!r} -> {res.corrected!r}")
+            self.assertEqual(self.sp.fix("купитьтелефон", profile=prof), "купить телефон")
+            self.assertEqual(self.sp.fix("докумен", profile=prof), "документ")
+            self.assertEqual(self.sp.fix("филиппа", profile=prof), "филиппа")
+            self.assertEqual(self.sp.fix("тимоти", profile=prof), "тимоти")
+        for good in (
+            "воздухан",
+            "воздухана",
+            "воздухане",
+            "здоровьесбережение",
+            "здоровьесбережения",
+            "семьесбережения",
+            "народосбережения",
+            "теплосберегающей",
+            "водосберегающих",
+            "природосбережения",
+            "филиппо",
+            "тимати",
+            "мист",
+        ):
+            self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
+
 
 if __name__ == "__main__":
     unittest.main()

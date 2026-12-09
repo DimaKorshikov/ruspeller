@@ -7,7 +7,7 @@
 1. После выхода релиза `vX.Y.Z` на PyPI получите SHA-256 архива `ruspell-X.Y.Z.tar.gz`:
 
 ```bash
-curl -sL "https://pypi.org/pypi/ruspell/0.5.3/json" \
+curl -sL "https://pypi.org/pypi/ruspell/0.5.4/json" \
   | python3 -c "import json,sys; d=json.load(sys.stdin); print([u['digests']['sha256'] for u in d['urls'] if u['packagetype']=='sdist'][0])"
 ```
 

@@ -1,5 +1,5 @@
 {
-  "date": "2026-12-08",
+  "date": "2026-12-09",
   "evaluator_version": "2.0",
   "dataset_sha256": {
     "ruspellru_test.json": "e6435c9b0d0b78efea114856f9ba3ea7f89e3733d293e247edbb407b5f64d9c9",
@@ -8,22 +8,22 @@
     "ruspellru_train.json": "fb0eee97d0a4c6fe5d807ffe3888554bc6e88396b2acec3272b11884dd57e90b"
   },
   "environment": {
-    "ruspell_version": "0.5.3",
+    "ruspell_version": "0.5.4",
     "os": "Linux x86_64",
     "cpu": "AMD Ryzen 9 5950X 16-Core Processor",
     "go_version": "go version go1.23.4 linux/amd64",
     "python_version": "3.12.3",
-    "model_version": "2026.12.9",
+    "model_version": "2026.12.10",
     "unigrams": 65000,
-    "valid_words": 3065364,
+    "valid_words": 3065471,
     "bigrams": 500000,
     "delete_keys": 490934,
     "disk_mb": 4.83,
-    "load_ms": 6407.6,
+    "load_ms": 1783.4,
     "heap_alloc_mb": 36.4,
-    "heap_objects": 6446,
-    "load_rss_mb": 43.88,
-    "peak_rss_mb": 79.75
+    "heap_objects": 6448,
+    "load_rss_mb": 42.81,
+    "peak_rss_mb": 82.13
   },
   "dataset_overlap": {
     "ruspellgold_total": 1711,
@@ -39,7 +39,7 @@
     {
       "key": "unigrams_only",
       "label": "1. Только униграммы",
-      "words_per_sec": 215357.1,
+      "words_per_sec": 294557.5,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -76,7 +76,7 @@
     {
       "key": "plus_bigram_rerank",
       "label": "2. + Биграммный реранкинг опечаток",
-      "words_per_sec": 313191.4,
+      "words_per_sec": 291386.2,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -113,7 +113,7 @@
     {
       "key": "plus_split",
       "label": "3. + Разделение склеек и дефисы (1→2)",
-      "words_per_sec": 307677.1,
+      "words_per_sec": 268763.8,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -150,7 +150,7 @@
     {
       "key": "plus_merge",
       "label": "4. + Склейка разорванных слов (2→1, 3→1)",
-      "words_per_sec": 91732.4,
+      "words_per_sec": 197837.1,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -186,8 +186,8 @@
     },
     {
       "key": "full_v020",
-      "label": "5. + Контекстная правка редких слов (полный ruspell 0.5.3)",
-      "words_per_sec": 54293.7,
+      "label": "5. + Контекстная правка редких слов (полный ruspell 0.5.4)",
+      "words_per_sec": 157837.2,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -241,7 +241,7 @@
     "clean_broken_sentences": 0,
     "clean_broken_pct": 0.0,
     "clean_upper_95_pct": 0.148,
-    "words_per_sec": 664263.1,
+    "words_per_sec": 683625.5,
     "broken_examples": []
   },
   "fix_clean_benchmark": {
@@ -269,15 +269,17 @@
   "models": [
     {
       "key": "ruspell_safe",
-      "model": "ruspell 0.5.3 (Safe, Go)",
+      "model": "ruspell 0.5.4 (Safe, Go)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 4.83,
-      "load_ms": 6407.6,
+      "load_ms": 1783.4,
       "heap_alloc_mb": 36.4,
-      "heap_objects": 6446,
-      "load_rss_mb": 43.88,
-      "peak_rss_mb": 79.75,
-      "words_per_sec": 58470.9,
+      "heap_objects": 6448,
+      "load_rss_mb": 42.81,
+      "peak_rss_mb": 82.13,
+      "words_per_sec": 181425.4,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -347,21 +349,21 @@
       "multidomain_f1": 51.42,
       "broken_rate_pct": 0.266,
       "fix_clean_word_broken_rate_pct": 0.244,
-      "fix_clean_changed_sentences_pct": 4.7,
-      "measured_date": "2026-12-08",
-      "reused": false
+      "fix_clean_changed_sentences_pct": 4.7
     },
     {
       "key": "ruspell_balanced",
-      "model": "ruspell 0.5.3 (Balanced, Go)",
+      "model": "ruspell 0.5.4 (Balanced, Go)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 4.83,
-      "load_ms": 6218.3,
+      "load_ms": 2217.7,
       "heap_alloc_mb": 36.4,
       "heap_objects": 6446,
-      "load_rss_mb": 42.79,
-      "peak_rss_mb": 82.09,
-      "words_per_sec": 152273.0,
+      "load_rss_mb": 42.95,
+      "peak_rss_mb": 82.76,
+      "words_per_sec": 124911.2,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -431,19 +433,19 @@
       "multidomain_f1": 47.38,
       "broken_rate_pct": 0.7,
       "fix_clean_word_broken_rate_pct": 0.819,
-      "fix_clean_changed_sentences_pct": 14.6,
-      "measured_date": "2026-12-08",
-      "reused": false
+      "fix_clean_changed_sentences_pct": 14.6
     },
     {
       "key": "noop",
       "model": "No-Op (оставить ввод)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 0.0,
-      "load_ms": 0.01,
-      "load_rss_mb": 23.9,
-      "peak_rss_mb": 25.52,
-      "words_per_sec": 235132455.8,
+      "load_ms": 0.0,
+      "load_rss_mb": 27.38,
+      "peak_rss_mb": 29.12,
+      "words_per_sec": 4033132826.3,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -495,18 +497,21 @@
       "ruspellru_f1": 0.0,
       "multidomain_f1": 0.0,
       "broken_rate_pct": 0.0,
-      "measured_date": "2026-12-07",
-      "reused": true
+      "cache_fingerprint": {
+        "python": "3.12.3"
+      }
     },
     {
       "key": "symspell_compound",
       "model": "symspellpy 6.10 LookupCompound (униграммы + биграммы ruspell)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 3.08,
-      "load_ms": 7462.77,
-      "load_rss_mb": 211.5,
-      "peak_rss_mb": 215.98,
-      "words_per_sec": 1051.3,
+      "load_ms": 2171.33,
+      "load_rss_mb": 214.47,
+      "peak_rss_mb": 218.97,
+      "words_per_sec": 1095.0,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -557,19 +562,19 @@
       },
       "ruspellru_f1": 13.46,
       "multidomain_f1": 6.2,
-      "broken_rate_pct": 24.792,
-      "measured_date": "2026-12-08",
-      "reused": false
+      "broken_rate_pct": 24.792
     },
     {
       "key": "symspell_same_dict",
       "model": "symspellpy 6.10 (на униграммах ruspell)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 0.29,
-      "load_ms": 1294.45,
-      "load_rss_mb": 137.76,
-      "peak_rss_mb": 138.83,
-      "words_per_sec": 61693.7,
+      "load_ms": 1155.83,
+      "load_rss_mb": 140.63,
+      "peak_rss_mb": 141.71,
+      "words_per_sec": 64729.9,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -620,19 +625,19 @@
       },
       "ruspellru_f1": 27.43,
       "multidomain_f1": 14.95,
-      "broken_rate_pct": 7.878,
-      "measured_date": "2026-12-08",
-      "reused": false
+      "broken_rate_pct": 7.878
     },
     {
       "key": "symspell_ru50k",
       "model": "symspellpy 6.10 (ru_50k)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 0.95,
-      "load_ms": 5544.25,
-      "load_rss_mb": 124.66,
-      "peak_rss_mb": 125.75,
-      "words_per_sec": 14798.6,
+      "load_ms": 3763.28,
+      "load_rss_mb": 127.62,
+      "peak_rss_mb": 128.71,
+      "words_per_sec": 65424.6,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -684,18 +689,22 @@
       "ruspellru_f1": 29.5,
       "multidomain_f1": 13.39,
       "broken_rate_pct": 8.451,
-      "measured_date": "2026-12-07",
-      "reused": true
+      "cache_fingerprint": {
+        "package": "symspellpy==6.10.2",
+        "dict_sha256": "6095f507cc167488ec66ada5a85ac50433503a08ad24a07c6eabdf54352c4e7f"
+      }
     },
     {
       "key": "hunspell_ru",
       "model": "Hunspell (spylls + LibreOffice ru_RU, top-1)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 3.38,
-      "load_ms": 6721.86,
-      "load_rss_mb": 140.77,
-      "peak_rss_mb": 141.07,
-      "words_per_sec": 34.1,
+      "load_ms": 931.33,
+      "load_rss_mb": 142.6,
+      "peak_rss_mb": 142.88,
+      "words_per_sec": 80.1,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -748,18 +757,23 @@
       "multidomain_f1": 27.34,
       "broken_rate_pct": 2.154,
       "speed_sample_sentences": 250,
-      "measured_date": "2026-12-07",
-      "reused": true
+      "cache_fingerprint": {
+        "package": "spylls==0.1.7",
+        "aff_sha256": "38ce7d4af78e211e9bafe4bf7e3d6a2c420591136cb738ec6648f8fdf6524cd7",
+        "dic_sha256": "f6047416a0204adbecf3a451b874ec8a97ee37e2cbc714466ef04d8dbcc0d6fc"
+      }
     },
     {
       "key": "pyspellchecker",
       "model": "pyspellchecker 0.9.1 (ru)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 0.0,
-      "load_ms": 68.67,
-      "load_rss_mb": 28.05,
-      "peak_rss_mb": 28.55,
-      "words_per_sec": 7.5,
+      "load_ms": 87.86,
+      "load_rss_mb": 31.04,
+      "peak_rss_mb": 31.69,
+      "words_per_sec": 11.7,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -776,41 +790,28 @@
         "broken_rate_pct": 14.968,
         "extra_insertion_rate_pct": 0.0
       },
-      "ruspellru_dedup": {
-        "evaluator_version": "2.0",
-        "total_words": 28131,
-        "clean_words": 25989,
-        "gold_edits": 1906,
-        "tp": 611,
-        "wrong_fix_on_typo": 755,
-        "fn": 540,
-        "broken_clean": 3890,
-        "extra_insertions": 0,
-        "precision": 11.62,
-        "recall": 32.06,
-        "f1": 17.06,
-        "broken_rate_pct": 14.968,
-        "extra_insertion_rate_pct": 0.0
-      },
       "multidomain": null,
       "ruspellgold_subset": null,
       "ruspellru_f1": 17.08,
-      "ruspellru_precision": 11.64,
       "multidomain_f1": null,
       "broken_rate_pct": 14.968,
       "speed_sample_sentences": 250,
-      "measured_date": "2026-12-07",
-      "reused": true
+      "cache_fingerprint": {
+        "package": "pyspellchecker==0.9.1",
+        "dict_sha256": "c0b51631290bd2d1bf5e8dd902a67e668a9ef7be009be657395d41901aee7ff3"
+      }
     },
     {
       "key": "autocorrect",
       "model": "autocorrect 2.6.1 (ru)",
       "status": "ok",
+      "measured_date": "2026-12-09",
+      "reused": false,
       "disk_mb": 0.0,
-      "load_ms": 16184.85,
-      "load_rss_mb": 296.26,
-      "peak_rss_mb": 510.61,
-      "words_per_sec": 184.9,
+      "load_ms": 2729.24,
+      "load_rss_mb": 299.37,
+      "peak_rss_mb": 514.9,
+      "words_per_sec": 865.0,
       "ruspellru": {
         "evaluator_version": "2.0",
         "total_words": 28140,
@@ -863,8 +864,10 @@
       "multidomain_f1": 28.69,
       "broken_rate_pct": 1.473,
       "speed_sample_sentences": 250,
-      "measured_date": "2026-12-07",
-      "reused": true
+      "cache_fingerprint": {
+        "package": "autocorrect==2.6.1",
+        "dict_sha256": "e755dd59e16151645e3470c8cad6a12b0cedd51b7582f40bd888435fbc9626e8"
+      }
     },
     {
       "key": "jamspell",
@@ -875,22 +878,22 @@
     }
   ],
   "v040_supplementary": {
-    "version": "0.5.3",
+    "version": "0.5.4",
     "python_batch_50k_lines": {
-      "eval_version": "0.5.3",
-      "model_version": "2026.12.9",
+      "eval_version": "0.5.4",
+      "model_version": "2026.12.10",
       "source": "50,000 lines cycled from open SAGE test sets (RUSpellRU + MultidomainGold)",
       "total_lines": 50000,
       "total_words": 1171435,
       "chunk_size_fix": 8192,
       "chunk_size_layout": 16384,
-      "fix_batch_words_per_sec": 224176,
-      "fix_batch_lines_per_sec": 9568,
-      "fix_layout_batch_words_per_sec": 1449085
+      "fix_batch_words_per_sec": 632021,
+      "fix_batch_lines_per_sec": 26976,
+      "fix_layout_batch_words_per_sec": 1642909
     },
     "wasm_browser_profiles": {
-      "eval_version": "0.5.3",
-      "model_version": "2026.12.9",
+      "eval_version": "0.5.4",
+      "model_version": "2026.12.10",
       "memory_metric": "WASM linear memory (instance.exports.mem.buffer.byteLength, MiB)",
       "sizes": {
         "thin_raw_mb": 3.28,
@@ -898,32 +901,32 @@
         "core_raw_mb": 4.11,
         "core_gz_kb": 1167.5,
         "unigrams_gz_kb": 301.8,
-        "full_model_kb": 4946.3
+        "full_model_kb": 4946.4
       },
       "web_worker_1x": {
         "context": "Playwright Chromium dedicated Web Worker (1x CPU, UI responsiveness via requestAnimationFrame)",
         "thin": {
           "wire_kb": 949.3,
-          "boot_ms": 30.7,
+          "boot_ms": 49.5,
           "load_model_ms": 0,
           "call_p50_ms": 0.2,
           "wasm_linear_mem_mb": 25.9,
-          "main_thread_max_frame_ms": 16.7
+          "main_thread_max_frame_ms": 16.8
         },
         "core_unigrams": {
           "wire_kb": 1469.3,
-          "boot_ms": 40.3,
-          "load_model_ms": 2038.2,
-          "call_p50_ms": 0.3,
+          "boot_ms": 40.4,
+          "load_model_ms": 2302.2,
+          "call_p50_ms": 0.2,
           "wasm_linear_mem_mb": 118.1,
           "main_thread_max_frame_ms": 16.8
         },
         "core_full": {
-          "wire_kb": 6113.8,
-          "boot_ms": 28.5,
-          "load_model_ms": 9556.4,
+          "wire_kb": 6113.9,
+          "boot_ms": 26.2,
+          "load_model_ms": 15326.3,
           "call_p50_ms": 0.2,
-          "wasm_linear_mem_mb": 222.1,
+          "wasm_linear_mem_mb": 198.1,
           "main_thread_max_frame_ms": 16.8
         }
       },
@@ -931,22 +934,22 @@
         "context": "Playwright Chromium mobile viewport (390x844), direct main-thread execution under CDP Emulation.setCPUThrottlingRate(4)",
         "thin": {
           "wire_kb": 949.3,
-          "boot_ms": 88.7,
+          "boot_ms": 83.9,
           "load_model_ms": 0,
-          "call_p50_ms": 0.7,
+          "call_p50_ms": 0.6,
           "wasm_linear_mem_mb": 25.9
         },
         "core_unigrams": {
           "wire_kb": 1469.3,
-          "boot_ms": 117.1,
-          "load_model_ms": 15475.6,
-          "call_p50_ms": 1,
+          "boot_ms": 83.9,
+          "load_model_ms": 13789.3,
+          "call_p50_ms": 6.7,
           "wasm_linear_mem_mb": 118.1
         }
       }
     },
     "verified_4domain_eval_summary": {
-      "eval_version": "0.5.3",
+      "eval_version": "0.5.4",
       "rows_total": 617,
       "clean_rows": 566,
       "clean_words_total": 3251,
@@ -1023,6 +1026,15 @@
         }
       },
       "results": [
+        {
+          "model": "ruspell 0.5.4 (Safe, Go)",
+          "precision": 44.44,
+          "recall": 78.69,
+          "f1": 56.8,
+          "broken_rate_clean_pct": 1.69,
+          "news_clean_broken_pct": 0.0,
+          "layout_recall_pct": 96.4
+        },
         {
           "model": "ruspell 0.5.3 (Safe, Go)",
           "precision": 44.44,
@@ -1141,7 +1153,7 @@
           "layout_recall_pct": 0.0
         }
       ],
-      "model_version": "2026.12.9"
+      "model_version": "2026.12.10"
     }
   }
 }
