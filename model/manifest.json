@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "model_version": "2026.12.10",
+  "model_version": "2026.12.11",
   "engine_min_version": "0.2.0",
   "files": {
     "unigrams": "unigrams.tsv.gz",
@@ -9,12 +9,12 @@
   },
   "counts": {
     "unigrams": 65000,
-    "valid_words": 3000471,
+    "valid_words": 3000575,
     "bigrams": 500000
   },
   "sha256": {
-    "unigrams.tsv.gz": "5b501b5f3fb32ec0357efe59a33ef06708030dd5fdfb57bd6bce5a163c5c3a5f",
-    "valid_words.fc.gz": "843e1b7839aab314059b0601c747a7745fd8bdba6ecbb4e21854b162ea69e75e",
+    "unigrams.tsv.gz": "ace57c2661ae0f823ef5a4c87cdda934a6eea4ddc203c66c90b2cdf866b134f6",
+    "valid_words.fc.gz": "b74c8f4c3e13d54cd2ad0f11d70dce336accf057be4356f619a0bc7dfea3aa3c",
     "bigrams.tsv.gz": "ff5ee4c359ce85fb783f497a4d63777ca7137302cf5b85afc80abd27cb50fa66"
   },
   "provenance": {
@@ -38,7 +38,7 @@
       },
       {
         "name": "rulemma curated modern Russian 2018-2026 lexicon",
-        "version": "2026.12.11",
+        "version": "2026.12.12",
         "license": "MIT",
         "url": "https://github.com/DimaKorshikov/rulemma",
         "transformations": "Added clean modern technical and everyday Russian inflected forms"
@@ -52,7 +52,7 @@
       },
       {
         "name": "Aggregated anonymized written-Russian unigram and bigram frequency counts",
-        "version": "2026.12.10",
+        "version": "2026.12.11",
         "license": "Aggregated numeric statistics only (no raw texts, no ASR transcripts)",
         "transformations": "Filtered strictly through clean OpenCorpora/modern vocabulary (+ single-letter RU function words and <num> numeric token for bigrams) and quantized onto 64-step log10 grid"
       }
@@ -128,7 +128,7 @@
       ]
     },
     "valid_words_encoding": "front-coded-v1 (gzip-9)",
-    "anti_typo_check": "verified 0/37 forbidden typos present; 42/42 required valid forms present",
+    "anti_typo_check": "verified 0/37 forbidden typos present; 44/44 required valid forms present",
     "max_unigrams": 65000,
     "max_bigrams": 500000,
     "min_valid_count": 2

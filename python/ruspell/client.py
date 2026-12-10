@@ -33,7 +33,7 @@ from ._native import (
     get_native_lib,
 )
 
-PACKAGE_VERSION = "0.5.4"
+PACKAGE_VERSION = "0.5.5"
 MODEL_SCHEMA_VERSION = 1
 
 DEFAULT_FIX_BATCH_CHUNK_SIZE = 8192

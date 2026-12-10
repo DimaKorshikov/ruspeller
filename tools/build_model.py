@@ -153,6 +153,8 @@ MUST_BE_VALID = (
     "медвуз",
     "воздухан",
     "здоровьесбережения",
+    "блэкауте",
+    "безвиз",
 )
 
 # Extra curated SI/IT units (Unicode CLDR 49) & high-utility technical words
@@ -356,6 +358,8 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "бернем", "бернема", "бернему", "бернемом", "бернеме",
     "филиппо",
     "тимати",
+    "умеров", "умерова", "умерову", "умеровым", "умерове",
+    "гади",
     # Audited everyday, culinary, chemical, orthographic & federal agency paradigms (v0.5.2, Layer 2 only)
     "подтоплений", "подтоплениям", "подтоплениями", "подтоплениях",
     "слеживание", "слеживания", "слеживанию", "слеживанием", "слеживании",
@@ -471,6 +475,11 @@ BUILTIN_CLEAN_ABBREVS: tuple[str, ...] = (
     "водосберегающего", "водосберегающей", "водосберегающею", "водосберегающих",
     "водосберегающему", "водосберегающим", "водосберегающими", "водосберегающем", "водосберегающую",
     "природосбережение", "природосбережения", "природосбережению", "природосбережением", "природосбережении",
+    # Audited missing oblique/plural forms and modern Russian noun absent from OpenCorpora (v0.5.5, Layer 2 only)
+    "блэкауту", "блэкаутом", "блэкауте",
+    "блэкауты", "блэкаутов", "блэкаутам", "блэкаутами", "блэкаутах",
+    "безвиз", "безвиза", "безвизу", "безвизом", "безвизе",
+    "безвизы", "безвизов", "безвизам", "безвизами", "безвизах",
     "вк", "тг", "ютуб", "рутуб", "телега", "телеграм", "ватсап", "вайбер", "гугл", "яндекс",
     "авито", "сбер", "сбербанк", "втб", "тинькофф", "тбанк", "альфабанк", "вайлдберриз",
     "айфон", "айпад", "макбук", "андроид", "виндовс", "линукс", "гитхаб", "докер", "питон",
@@ -485,7 +494,21 @@ STRICT_LAYER2_SURNAMES: tuple[str, ...] = (
     "бернем", "бернема", "бернему", "бернемом", "бернеме",
     "филиппо",
     "тимати",
+    "умеров", "умерова", "умерову", "умеровым", "умерове",
+    "гади",
 )
+
+# Curated protective paradigms guaranteed to stay strictly in Layer 2 valid_words.fc.gz
+# even if overlapping with external modern lexicons or OpenCorpora at high corpus frequency.
+# Note: "блэкаут" and "блэкаута" are intentionally omitted here so they remain in Layer 1 unigrams.
+STRICT_LAYER2_PARADIGMS: tuple[str, ...] = (
+    "блэкауту", "блэкаутом", "блэкауте",
+    "блэкауты", "блэкаутов", "блэкаутам", "блэкаутами", "блэкаутах",
+    "безвиз", "безвиза", "безвизу", "безвизом", "безвизе",
+    "безвизы", "безвизов", "безвизам", "безвизами", "безвизах",
+)
+
+STRICT_LAYER2_ALL: tuple[str, ...] = STRICT_LAYER2_SURNAMES + STRICT_LAYER2_PARADIGMS
 
 
 def norm_ru(w: str) -> str:
@@ -894,7 +917,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build clean 3-layer ruspell model/")
     parser.add_argument("--freq-tsv", type=Path, required=True, help="Primary written-Russian frequency TSV")
     parser.add_argument("--modern-words-tsv", type=Path, default=None, help="Optional clean modern Russian 2018-2026 wordforms TSV")
-    parser.add_argument("--modern-words-version", default="2026.12.11", help="Provenance version tag for rulemma modern Russian lexicon")
+    parser.add_argument("--modern-words-version", default="2026.12.12", help="Provenance version tag for rulemma modern Russian lexicon")
     parser.add_argument("--bigrams-tsv", type=Path, default=None, help="Optional aggregated written-Russian bigrams TSV (w1<TAB>w2<TAB>count)")
     parser.add_argument("--max-unigrams", type=int, default=65000, help="Max top unigrams in SymSpell delete index")
     parser.add_argument("--max-bigrams", type=int, default=500000, help="Max quantized bigrams in contextual LM")
@@ -962,7 +985,7 @@ def main() -> int:
         builtin_abbrevs=set(BUILTIN_CLEAN_ABBREVS),
         builtin_tech_floors=BUILTIN_CLEAN_TECH_WORDS,
         blacklist=blacklist,
-        strict_layer2_forms=set(STRICT_LAYER2_SURNAMES),
+        strict_layer2_forms=set(STRICT_LAYER2_ALL),
         max_unigrams=args.max_unigrams,
         min_valid_count=args.min_valid_count,
     )

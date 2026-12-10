@@ -1048,6 +1048,84 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
         ):
             self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
 
+    def test_v055_feedback_and_rulemma_v082_lexicon(self) -> None:
+        keep_cases = (
+            "блэкаут",
+            "блэкаута",
+            "блэкауту",
+            "блэкаутом",
+            "блэкауте",
+            "блэкауты",
+            "блэкаутов",
+            "блэкаутам",
+            "блэкаутами",
+            "блэкаутах",
+            "Жители города предупредили о возможном блэкауте после аварии",
+            "безвиз",
+            "безвиза",
+            "безвизу",
+            "безвизом",
+            "безвизе",
+            "безвизы",
+            "безвизов",
+            "Россиянам продлили безвиз в популярную соседнюю страну",
+            "поездка без виз",
+            "въезд без визы",
+            "умеров",
+            "умерова",
+            "умерову",
+            "умеровым",
+            "умерове",
+            "Умеров: представители делегаций провели переговоры по видеосвязи",
+            "гади",
+            "Гади Айзенкот заявил о готовности сформировать правительство",
+            "Лидер оппозиции Гади Айзенкот заявил о готовности сформировать правительство",
+            "флизелин",
+            "трансформер",
+            "буддлея",
+            "катальпа",
+            "кордилина",
+            "пилея",
+            "приспособа",
+            "калимбы",
+            "хойя",
+            "кран-букса",
+            "возвращаем",
+        )
+        for prof in ("safe", "balanced"):
+            for text in keep_cases:
+                res = self.sp.check(text, profile=prof)
+                self.assertFalse(res.changed, f"profile={prof} changed {text!r} -> {res.corrected!r}")
+                self.assertEqual(res.corrected, text, f"profile={prof} corrected {text!r} -> {res.corrected!r}")
+            self.assertEqual(self.sp.fix("купитьтелефон", profile=prof), "купить телефон")
+            self.assertEqual(self.sp.fix("ради", profile=prof), "ради")
+            self.assertEqual(self.sp.fix("зумеров", profile=prof), "зумеров")
+        for trunc in ("председ", "специалис", "задержа", "возможнос", "прес", "систе", "органи", "спос"):
+            self.assertFalse(self.sp.in_vocab(trunc), f"expected truncated token in_vocab({trunc!r}) == False")
+        for good in (
+            "блэкауте",
+            "блэкауты",
+            "блэкаутах",
+            "безвиз",
+            "безвиза",
+            "безвизе",
+            "умеров",
+            "умерова",
+            "гади",
+            "флизелин",
+            "трансформер",
+            "буддлея",
+            "катальпа",
+            "кордилина",
+            "пилея",
+            "приспособа",
+            "калимбы",
+            "хойя",
+            "возвращаем",
+        ):
+            self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
+        self.assertFalse(self.sp.in_vocab("хой"))
+
 
 if __name__ == "__main__":
     unittest.main()

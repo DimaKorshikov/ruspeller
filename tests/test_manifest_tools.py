@@ -504,6 +504,71 @@ class TestManifestAndModelTools(unittest.TestCase):
         self.assertEqual(shipped_uni_hits, set(), f"strict Layer-2 surnames leaked into Layer 1: {sorted(shipped_uni_hits)}")
         self.assertEqual(found_val, strict_set, f"missing strict Layer-2 surnames in valid_words.fc.gz: {sorted(strict_set - found_val)}")
 
+    def test_strict_layer2_v055_paradigms_and_names_never_enter_unigrams(self) -> None:
+        spec = importlib.util.spec_from_file_location("build_model_mod_v055", ROOT / "tools" / "build_model.py")
+        build_mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(build_mod)
+
+        strict_all = set(build_mod.STRICT_LAYER2_ALL)
+        expected_v055 = {
+            "блэкауту", "блэкаутом", "блэкауте",
+            "блэкауты", "блэкаутов", "блэкаутам", "блэкаутами", "блэкаутах",
+            "безвиз", "безвиза", "безвизу", "безвизом", "безвизе",
+            "безвизы", "безвизов", "безвизам", "безвизами", "безвизах",
+            "умеров", "умерова", "умерову", "умеровым", "умерове",
+            "гади",
+        }
+        self.assertTrue(expected_v055.issubset(strict_all), f"missing v0.5.5 strict Layer-2 forms: {sorted(expected_v055 - strict_all)}")
+        # Base Layer-1 forms of блэкаут must remain eligible for unigrams.
+        self.assertNotIn("блэкаут", strict_all)
+        self.assertNotIn("блэкаута", strict_all)
+
+        # Even under extreme corpus frequency and overlap with BOTH modern_words and oc_clean,
+        # strict_layer2_forms MUST stay exclusively in Layer 2 valid_words while блэкаут/блэкаута enter Layer 1.
+        primary = {w: 100000 for w in expected_v055 | {"блэкаут", "блэкаута"}}
+        uni_out, val_out, _ = build_mod.partition_model_layers(
+            primary_raw=primary,
+            oc_clean=set(primary.keys()),
+            oc_hyph=set(),
+            oc_decl_abbr=set(),
+            modern_words=set(primary.keys()),
+            builtin_abbrevs=set(primary.keys()),
+            builtin_tech_floors={"блэкаут": 330, "блэкаута": 120},
+            blacklist=set(),
+            strict_layer2_forms=strict_all,
+            max_unigrams=50,
+            min_valid_count=2,
+        )
+        uni_words = {w for w, _ in uni_out}
+        val_words = set(val_out)
+        self.assertEqual(uni_words, {"блэкаут", "блэкаута"})
+        self.assertTrue(expected_v055.issubset(val_words))
+        self.assertEqual(uni_words & strict_all, set())
+
+        # Verify every form in STRICT_LAYER2_ALL stays strictly in shipped Layer 2 valid_words.fc.gz.
+        with gzip.open(ROOT / "model" / "unigrams.tsv.gz", "rt", encoding="utf-8") as f:
+            shipped_uni_all = {line.split("\t", 1)[0] for line in f if line and not line.startswith("#")}
+        self.assertEqual(shipped_uni_all & strict_all, set())
+        self.assertIn("блэкаут", shipped_uni_all)
+        self.assertIn("блэкаута", shipped_uni_all)
+
+        found_val: set[str] = set()
+        prev = ""
+        with gzip.open(ROOT / "model" / "valid_words.fc.gz", "rt", encoding="utf-8") as f:
+            for line in f:
+                s = line.rstrip("\n")
+                if not s or s.startswith("#"):
+                    continue
+                idx = 0
+                while idx < len(s) and "0" <= s[idx] <= "9":
+                    idx += 1
+                w = prev[: int(s[:idx])] + s[idx:]
+                if w in strict_all:
+                    found_val.add(w)
+                prev = w
+        self.assertEqual(found_val, strict_all, f"missing STRICT_LAYER2_ALL forms in valid_words.fc.gz: {sorted(strict_all - found_val)}")
+
     def test_reuse_rivals_rejects_incomplete_or_missing_fingerprints(self) -> None:
         spec = importlib.util.spec_from_file_location("compare_models_mod", ROOT / "benchmarks" / "compare_models.py")
         cm = importlib.util.module_from_spec(spec)
