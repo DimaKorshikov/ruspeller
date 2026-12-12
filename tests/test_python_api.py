@@ -1126,6 +1126,127 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
             self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
         self.assertFalse(self.sp.in_vocab("хой"))
 
+    def test_v056_feedback_and_systemic_fixes(self) -> None:
+        keep_cases = (
+            # Systemic trailing single-letter OOV merge guard (segment.go)
+            "по п. 2 статьи",
+            "ст. 15 по п. 3",
+            "дом на м. Сокольники",
+            "до н. э.",
+            "в IV веке до н. э. здесь жили люди",
+            "по д. 12 прошли работы",
+            "но т.к. ткань не тянется",
+            "Ну т.е. как его носить-то?",
+            "на м",
+            "по п",
+            "на размер больше м и роста выше 160",
+            "Размер м и л очень отличаются",
+            "сказал, что б сама выбирала",
+            "но ж надо было спросить",
+            # Documented 2->1 Zero-Harm trade-off (valid left Russian word + single-letter OOV)
+            "сто л",
+            "стал ь",
+            "идё т",
+            "новы й",
+            "план ы",
+            # Systemic bound "инвест" compound guard (OOV, including bigram-bearing "инвестстандарту") + curated Layer-2 paradigms
+            "инвестстандарт",
+            "инвестстандарту",
+            "инвестсоглашение",
+            "инвестсоглашения",
+            "подготовили инвестсоглашения по проекту",
+            "инвестрешение",
+            "инвестрешения",
+            "компания пересмотрела все инвестрешения на год",
+            "инвестпрограмма",
+            "инвесткомпании",
+            "инвестфонд",
+            "инвестклимат",
+            "инвестбанков",
+            "инвестпортфель",
+            # Layer-2 paradigms & public surnames
+            "алабай",
+            "алабая",
+            "хозяин потерял алабая во дворе",
+            "правозащита",
+            "правозащиты",
+            "правозащиту",
+            "эксперты обсуждали правозащиту на конференции",
+            "положенец",
+            "положенца",
+            "положенцем",
+            "положенце",
+            "положенцы",
+            "в статье упомянули положенца",
+            "беглов",
+            "беглова",
+            "Беглов выступил на рабочей встрече",
+            "кличко",
+            "Кличко дал короткое интервью",
+            # rulemma v0.8.4 (2026.12.14) sync
+            "флис",
+            "флиса",
+            "флису",
+            "флисовая",
+            "флисовой",
+            "флисовую",
+            "тёплая флисовая куртка из мягкого флиса",
+        )
+        for prof in ("safe", "balanced"):
+            for text in keep_cases:
+                res = self.sp.check(text, profile=prof)
+                self.assertFalse(res.changed, f"profile={prof} changed {text!r} -> {res.corrected!r}")
+                self.assertEqual(res.corrected, text, f"profile={prof} corrected {text!r} -> {res.corrected!r}")
+            self.assertEqual(self.sp.fix("жизн ь прекрасна", profile=prof), "жизнь прекрасна")
+            self.assertEqual(self.sp.fix("ч то произошло", profile=prof), "что произошло")
+            self.assertEqual(self.sp.fix("до л г", profile=prof), "долг")
+            self.assertEqual(self.sp.fix("отменили встречу из за дождя", profile=prof), "отменили встречу из-за дождя")
+            self.assertEqual(self.sp.fix("слабая", profile=prof), "слабая")
+            self.assertEqual(self.sp.fix("белов", profile=prof), "белов")
+            self.assertEqual(self.sp.fix("кличке", profile=prof), "кличке")
+        self.assertEqual(
+            self.sp.fix_layout("Tdutybq Поддубный"),
+            "Евгений Поддубный",
+        )
+        self.assertEqual(
+            self.sp.fix("Tdutybq Поддубный выступил на встрече", profile="safe"),
+            "Евгений Поддубный выступил на встрече",
+        )
+        for oov in (
+            "инвестстандарт",
+            "инвестстандарту",
+            "инвестсоглашение",
+            "инвестсоглашения",
+            "объед",
+            "време",
+            "мужчи",
+            "организаци",
+            "материа",
+        ):
+            self.assertFalse(self.sp.in_vocab(oov), f"expected in_vocab({oov!r}) == False")
+        for good in (
+            "алабая",
+            "правозащита",
+            "правозащиту",
+            "правозащиты",
+            "положенец",
+            "положенца",
+            "инвестрешения",
+            "инвестпрограмма",
+            "инвесткомпании",
+            "инвестфонд",
+            "инвестклимат",
+            "инвестбанк",
+            "инвестпортфель",
+            "беглов",
+            "беглова",
+            "кличко",
+            "флис",
+            "флисовый",
+            "флисовой",
+        ):
+            self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
+
 
 if __name__ == "__main__":
     unittest.main()

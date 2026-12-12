@@ -543,6 +543,131 @@ def _check_pyproject_urls(pyproject_path: Path, errors: list[str]) -> None:
             errors.append(f"pyproject.toml [project.urls].{key} = {urls.get(key)!r}, expected {expected!r}")
 
 
+def _exact_prf(ds: dict) -> tuple[float, float, float, float]:
+    """Compute unrounded (precision, recall, f1, broken_rate_pct) directly from raw counts."""
+    if "tp" in ds and "gold_edits" in ds and "clean_words" in ds:
+        tp = int(ds["tp"])
+        att = tp + int(ds["wrong_fix_on_typo"]) + int(ds["broken_clean"]) + int(ds.get("extra_insertions", 0))
+        ge = int(ds["gold_edits"])
+        cw = int(ds["clean_words"])
+        p = (100.0 * tp / att) if att > 0 else 100.0
+        r = (100.0 * tp / ge) if ge > 0 else 0.0
+        f1 = (2.0 * p * r / (p + r)) if (p + r) > 0 else 0.0
+        brk = (100.0 * int(ds["broken_clean"]) / cw) if cw > 0 else 0.0
+        return p, r, f1, brk
+    return (
+        float(ds.get("precision", 0.0)),
+        float(ds.get("recall", 0.0)),
+        float(ds.get("f1", 0.0)),
+        float(ds.get("broken_rate_pct", 0.0)),
+    )
+
+
+def _fmt_int_space(n: int | float) -> str:
+    return f"{int(round(n)):,}".replace(",", " ")
+
+
+def _check_readme_benchmark_numbers(
+    active_readme: str,
+    version: str,
+    results_data: dict,
+    errors: list[str],
+) -> None:
+    """Verify README hero summary, main benchmark table, and ablation rows directly against raw results.json counts."""
+    models_map = {
+        str(m.get("key") or ""): m
+        for m in results_data.get("models", [])
+        if m.get("status") == "ok"
+    }
+    env = results_data.get("environment") or {}
+    safe = models_map.get("ruspell_safe")
+    if safe:
+        ru_p, _, ru_f1, ru_brk = _exact_prf(safe["ruspellru"])
+        _, _, mu_f1, mu_brk = _exact_prf(safe["multidomain"])
+        _, _, rg_f1, _ = _exact_prf(safe["ruspellgold_subset"])
+        load_rss = float(env.get("load_rss_mb", safe.get("load_rss_mb", 0.0)))
+        wps_s = _fmt_int_space(safe["words_per_sec"])
+
+        hero_m = re.search(r"<p><sub>([^<]+)</sub></p>", active_readme)
+        if not hero_m:
+            errors.append("README.md missing hero <p><sub>...</sub></p> metrics line")
+        else:
+            hero = hero_m.group(1)
+            expected_hero_tokens = (
+                f"{load_rss:.1f} МиБ RSS после загрузки",
+                f"RUSpellRU F1 {ru_f1:.1f}% (P {ru_p:.1f}%, порча {ru_brk:.3f}%)",
+                f"MultidomainGold F1 {mu_f1:.1f}% (порча {mu_brk:.3f}%)",
+                f"RuSpellGold F1 {rg_f1:.1f}%",
+            )
+            for tok in expected_hero_tokens:
+                if tok not in hero:
+                    errors.append(f"README.md hero summary out of sync with results.json: missing {tok!r}")
+            if not re.search(rf"{re.escape(wps_s)}\s+слов(?:а|о)?/с", hero):
+                errors.append(
+                    f"README.md hero summary speed out of sync with results.json: expected '{wps_s} слов*/с'"
+                )
+
+    table_spec = (
+        ("ruspell_safe", f"**ruspell {version} (Safe, Go)**", "†"),
+        ("ruspell_balanced", f"ruspell {version} (Balanced, Go)", "†"),
+        ("hunspell_ru", "Hunspell (spylls + LibreOffice ru_RU)", ""),
+        ("symspell_ru50k", "symspellpy 6.10 (ru_50k)", ""),
+        ("symspell_same_dict", "symspellpy 6.10 (униграммы ruspell)", ""),
+        ("autocorrect", "autocorrect 2.6.1 (ru)", ""),
+        ("pyspellchecker", "pyspellchecker 0.9.1 (ru)", ""),
+        ("symspell_compound", "symspellpy LookupCompound (модель ruspell)", ""),
+        ("noop", "No-Op (оставить ввод)", ""),
+    )
+    for key, label, rss_suffix in table_spec:
+        m = models_map.get(key)
+        if not m:
+            continue
+        r1 = m["ruspellru"]
+        r2 = m.get("multidomain")
+        _, _, f1_1, brk_1 = _exact_prf(r1)
+        if r2:
+            _, _, f1_2, brk_2 = _exact_prf(r2)
+            mu_f1_s = f"{f1_2:.1f}%"
+            brk_s = f"{brk_1:.2f}% / {brk_2:.2f}%"
+        else:
+            mu_f1_s = "—"
+            brk_s = f"{brk_1:.2f}% / —"
+        rss_s = f"{float(m['peak_rss_mb']):.1f} МиБ{rss_suffix}"
+        wps_s = "—" if key == "noop" else _fmt_int_space(m["words_per_sec"])
+        reused_mark = " ‡" if m.get("reused") else ""
+        expected_row = f"| {label}{reused_mark} | {f1_1:.1f}% | {mu_f1_s} | {brk_s} | {rss_s} | {wps_s} |"
+        if expected_row not in active_readme:
+            errors.append(
+                f"README.md main benchmark row for {key!r} out of sync with results.json; expected {expected_row!r}"
+            )
+
+    ablation_labels = {
+        "unigrams_only": ("1. Только униграммы (`v0.1.x` режим)", False),
+        "plus_bigram_rerank": ("2. + Биграммный реранкинг опечаток", False),
+        "plus_split": ("3. + Разделение склеек и дефисы (`1→2`)", False),
+        "plus_merge": ("4. + Склейка разорванных слов (`2→1`, `3→1`)", False),
+        "full_v020": (f"5. + Контекстная правка редких слов (полный `{version}`)", True),
+    }
+    for step in results_data.get("ablation") or []:
+        skey = str(step.get("key") or "")
+        spec = ablation_labels.get(skey)
+        if not spec:
+            continue
+        lbl, bold = spec
+        p1, r1_v, f1_1, b1 = _exact_prf(step["ruspellru"])
+        p2, r2_v, f1_2, b2 = _exact_prf(step["multidomain"])
+        c0 = f"**{lbl}**" if bold else lbl
+        c1 = f"**{p1:.1f} / {r1_v:.1f} / {f1_1:.1f}%**" if bold else f"{p1:.1f} / {r1_v:.1f} / {f1_1:.1f}%"
+        c2 = f"**{b1:.2f}%**" if bold else f"{b1:.2f}%"
+        c3 = f"**{p2:.1f} / {r2_v:.1f} / {f1_2:.1f}%**" if bold else f"{p2:.1f} / {r2_v:.1f} / {f1_2:.1f}%"
+        c4 = f"**{b2:.2f}%**" if bold else f"{b2:.2f}%"
+        expected_ab_row = f"| {c0} | {c1} | {c2} | {c3} | {c4} |"
+        if expected_ab_row not in active_readme:
+            errors.append(
+                f"README.md ablation row for {skey!r} out of sync with results.json; expected {expected_ab_row!r}"
+            )
+
+
 def check_infographics_and_public_versions(
     version: str, require_artifacts: bool, errors: list[str], root: Path = ROOT
 ) -> None:
@@ -617,7 +742,7 @@ def check_infographics_and_public_versions(
                         )
                     actual_svg = actual_bytes.decode("utf-8", errors="replace")
                     svg_vers = re.findall(rf"\bruspell\s+({SEMVER_TOKEN})", actual_svg)
-                    if kind == "benchmark" and version not in svg_vers:
+                    if version not in svg_vers:
                         errors.append(f"{svg_rel} does not display current version 'ruspell {version}'")
                     for found_v in svg_vers:
                         if found_v != version:
@@ -681,6 +806,9 @@ def check_infographics_and_public_versions(
                 errors.append(
                     f"README.md image alt attribute has stale version {m.group(1)!r} (expected {version!r})"
                 )
+
+        if results_data is not None:
+            _check_readme_benchmark_numbers(active_readme, version, results_data, errors)
 
     # 4. Verify notebooks (Colab URLs, markdown header, AND AST-verified executable RELEASE_TAG) & packaging README
     nb_dir = root / "examples/notebooks"

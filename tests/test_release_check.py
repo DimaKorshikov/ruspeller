@@ -220,6 +220,20 @@ class TestReleaseCheckInfographicsAndVersions(unittest.TestCase):
             self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
             self.assertIn("missing required theme 'dark'", "\n".join(errors))
 
+        # 6. Pipeline SVG missing current version must FAIL
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_svg6_") as td:
+            root = Path(td)
+            _make_release_fixture(root, "0.5.1")
+            svg = root / "assets/pipeline-light.svg"
+            orig = svg.read_text(encoding="utf-8")
+            mut = orig.replace("ruspell 0.5.1", "ruspell")
+            self.assertNotEqual(mut, orig)
+            svg.write_text(mut, encoding="utf-8")
+            errors = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            joined = "\n".join(errors)
+            self.assertIn("assets/pipeline-light.svg does not display current version 'ruspell 0.5.1'", joined)
+
     def test_results_md_metric_drift_and_json_ablation_prerelease_suffix_fail(self) -> None:
         # 1. Tampering F1 metric (62.0 -> 12.0) or bigrams counter in RESULTS.md MUST fail byte-exact check!
         with tempfile.TemporaryDirectory(prefix="ruspell_rc_rmd_metric_") as td:
@@ -284,6 +298,52 @@ class TestReleaseCheckInfographicsAndVersions(unittest.TestCase):
             self.assertIn("(полный `0.5.1`)", joined)
             self.assertIn("stale Colab tag v0.4.3", joined)
             self.assertIn("stale tag URL v0.4.3", joined)
+
+    def test_readme_stale_metrics_f1_broken_speed_rss_and_ablation_fail(self) -> None:
+        """Mutating F1, Broken Rate, Speed, RSS, or ablation numbers while keeping the right version MUST fail."""
+        with tempfile.TemporaryDirectory(prefix="ruspell_rc_readme_num_") as td:
+            root = Path(td)
+            results_data = _make_release_fixture(root, "0.5.1")
+            readme = root / "README.md"
+            orig = readme.read_text(encoding="utf-8")
+
+            # Compute exact current values directly from results_data so the test stays version/run independent.
+            models = {m["key"]: m for m in results_data["models"] if m.get("status") == "ok"}
+            safe = models["ruspell_safe"]
+            mu = safe["multidomain"]
+            tp = mu["tp"]
+            att = tp + mu["wrong_fix_on_typo"] + mu["broken_clean"] + mu.get("extra_insertions", 0)
+            p = 100.0 * tp / att
+            r = 100.0 * tp / mu["gold_edits"]
+            mu_f1 = f"{(2.0 * p * r / (p + r)):.1f}%"
+            mu_brk_2 = f"{(100.0 * mu['broken_clean'] / mu['clean_words']):.2f}%"
+            safe_rss = f"{float(safe['peak_rss_mb']):.1f} МиБ†"
+            safe_wps = f"{int(round(safe['words_per_sec'])):,}".replace(",", " ")
+
+            # 1. Tamper all occurrences of MultidomainGold F1 (hero + main table + ablation)
+            mut_f1 = orig.replace(mu_f1, "11.6%")
+            self.assertNotEqual(mut_f1, orig)
+            readme.write_text(mut_f1, encoding="utf-8")
+            errors: list[str] = []
+            self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+            joined = "\n".join(errors)
+            self.assertIn("README.md hero summary out of sync", joined)
+            self.assertIn("README.md main benchmark row for 'ruspell_safe' out of sync", joined)
+            self.assertIn("README.md ablation row for 'full_v020' out of sync", joined)
+
+            # 2. Tamper Broken Rate, Peak RSS, and Speed individually while preserving version and F1
+            for label, old, new, expected_err in [
+                ("broken", f"/ {mu_brk_2} |", "/ 9.99% |", "main benchmark row for 'ruspell_safe'"),
+                ("rss", safe_rss, "99.9 МиБ†", "main benchmark row for 'ruspell_safe'"),
+                ("speed", f"| {safe_wps} |", "| 12 345 |", "main benchmark row for 'ruspell_safe'"),
+                ("hero_speed", f"· {safe_wps} ", "· 12 345 ", "hero summary speed out of sync"),
+            ]:
+                mut = orig.replace(old, new, 1)
+                self.assertNotEqual(mut, orig, f"fixture missing {old!r} for {label}")
+                readme.write_text(mut, encoding="utf-8")
+                errors = []
+                self.rc.check_infographics_and_public_versions("0.5.1", True, errors, root=root)
+                self.assertIn(expected_err, "\n".join(errors), f"mutation {label} was not caught: {errors}")
 
     def test_hijacked_homepage_and_conda_readme_root_link_fail(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ruspell_rc_links_") as td:

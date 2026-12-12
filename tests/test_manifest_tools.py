@@ -569,6 +569,66 @@ class TestManifestAndModelTools(unittest.TestCase):
                 prev = w
         self.assertEqual(found_val, strict_all, f"missing STRICT_LAYER2_ALL forms in valid_words.fc.gz: {sorted(strict_all - found_val)}")
 
+    def test_strict_layer2_v056_paradigms_and_names_never_enter_unigrams(self) -> None:
+        spec = importlib.util.spec_from_file_location("build_model_mod_v056", ROOT / "tools" / "build_model.py")
+        build_mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(build_mod)
+
+        strict_all = set(build_mod.STRICT_LAYER2_ALL)
+        expected_v056 = {
+            # алабай* (10)
+            "алабай", "алабая", "алабаю", "алабаем", "алабае",
+            "алабаи", "алабаев", "алабаям", "алабаями", "алабаях",
+            # правозащита* (6)
+            "правозащита", "правозащиты", "правозащите", "правозащиту", "правозащитой", "правозащитою",
+            # положенец* (10)
+            "положенец", "положенца", "положенцу", "положенцем", "положенце",
+            "положенцы", "положенцев", "положенцам", "положенцами", "положенцах",
+            # инвестрешение* (9)
+            "инвестрешение", "инвестрешения", "инвестрешению", "инвестрешением", "инвестрешении",
+            "инвестрешений", "инвестрешениям", "инвестрешениями", "инвестрешениях",
+            # инвестпрограмма* (10)
+            "инвестпрограмма", "инвестпрограммы", "инвестпрограмме", "инвестпрограмму", "инвестпрограммой", "инвестпрограммою",
+            "инвестпрограмм", "инвестпрограммам", "инвестпрограммами", "инвестпрограммах",
+            # инвесткомпания* (9)
+            "инвесткомпания", "инвесткомпании", "инвесткомпанию", "инвесткомпанией", "инвесткомпаниею",
+            "инвесткомпаний", "инвесткомпаниям", "инвесткомпаниями", "инвесткомпаниях",
+            # инвестфонд* (10)
+            "инвестфонд", "инвестфонда", "инвестфонду", "инвестфондом", "инвестфонде",
+            "инвестфонды", "инвестфондов", "инвестфондам", "инвестфондами", "инвестфондах",
+            # инвестклимат* (5)
+            "инвестклимат", "инвестклимата", "инвестклимату", "инвестклиматом", "инвестклимате",
+            # инвестбанк* (10)
+            "инвестбанк", "инвестбанка", "инвестбанку", "инвестбанком", "инвестбанке",
+            "инвестбанки", "инвестбанков", "инвестбанкам", "инвестбанками", "инвестбанках",
+            # инвестпортфель* (10)
+            "инвестпортфель", "инвестпортфеля", "инвестпортфелю", "инвестпортфелем", "инвестпортфеле",
+            "инвестпортфели", "инвестпортфелей", "инвестпортфелям", "инвестпортфелями", "инвестпортфелях",
+            # Public surnames (6)
+            "беглов", "беглова", "беглову", "бегловым", "беглове",
+            "кличко",
+        }
+        self.assertEqual(len(expected_v056), 95)
+        self.assertTrue(expected_v056.issubset(strict_all), f"missing v0.5.6 strict Layer-2 forms: {sorted(expected_v056 - strict_all)}")
+        # Even at frequency 100,000 overlapping with oc_clean and modern_words, none of the 95 forms enter Layer 1.
+        primary = {w: 100000 for w in expected_v056}
+        uni_out, val_out, _ = build_mod.partition_model_layers(
+            primary_raw=primary,
+            oc_clean=set(primary.keys()),
+            oc_hyph=set(),
+            oc_decl_abbr=set(),
+            modern_words=set(primary.keys()),
+            builtin_abbrevs=set(primary.keys()),
+            builtin_tech_floors={},
+            blacklist=set(),
+            strict_layer2_forms=strict_all,
+            max_unigrams=200,
+            min_valid_count=2,
+        )
+        self.assertEqual(uni_out, [])
+        self.assertTrue(expected_v056.issubset(set(val_out)))
+
     def test_reuse_rivals_rejects_incomplete_or_missing_fingerprints(self) -> None:
         spec = importlib.util.spec_from_file_location("compare_models_mod", ROOT / "benchmarks" / "compare_models.py")
         cm = importlib.util.module_from_spec(spec)

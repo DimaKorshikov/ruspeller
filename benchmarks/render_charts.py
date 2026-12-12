@@ -72,6 +72,26 @@ def fmt_int(n: int) -> str:
     return f"{n:,}".replace(",", " ")
 
 
+def exact_prf(ds: dict) -> tuple[float, float, float, float]:
+    """Compute unrounded (precision, recall, f1, broken_rate_pct) from raw counts to avoid double-rounding."""
+    if "tp" in ds and "gold_edits" in ds and "clean_words" in ds:
+        tp = int(ds["tp"])
+        att = tp + int(ds["wrong_fix_on_typo"]) + int(ds["broken_clean"]) + int(ds.get("extra_insertions", 0))
+        ge = int(ds["gold_edits"])
+        cw = int(ds["clean_words"])
+        p = (100.0 * tp / att) if att > 0 else 100.0
+        r = (100.0 * tp / ge) if ge > 0 else 0.0
+        f1 = (2.0 * p * r / (p + r)) if (p + r) > 0 else 0.0
+        brk = (100.0 * int(ds["broken_clean"]) / cw) if cw > 0 else 0.0
+        return p, r, f1, brk
+    return (
+        float(ds.get("precision", 0.0)),
+        float(ds.get("recall", 0.0)),
+        float(ds.get("f1", 0.0)),
+        float(ds.get("broken_rate_pct", 0.0)),
+    )
+
+
 def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
     models = {m["key"]: m for m in results["models"] if m.get("status") == "ok"}
     env = results["environment"]
@@ -101,7 +121,7 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
     start_y = hy + 20
     H = start_y + len(rows) * row_h + (62 if has_reused else 46)
 
-    pill_txt = f"Safe: Broken {ru['ruspellru']['broken_rate_pct']:.2f}% · {int(round(ru['words_per_sec']/1000.0))}k слов/с"
+    pill_txt = f"Safe: Broken {exact_prf(ru['ruspellru'])[3]:.2f}% · {int(round(ru['words_per_sec']/1000.0))}k слов/с"
 
     out: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="Сравнение ruspell с конкурентами на RUSpellRU и MultidomainGold">',
@@ -129,15 +149,14 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
     out.append(f'<text x="{col_rss}" y="{hy}" text-anchor="middle" font-family="{FONT}" font-size="10.8" font-weight="700" fill="{t["muted"]}">ПИК RSS</text>')
     out.append(f'<line x1="24" y1="{hy+10}" x2="{W-24}" y2="{hy+10}" stroke="{t["border"]}" stroke-width="1"/>')
 
-    max_f1 = max(55.0, max(float(m["ruspellru"]["f1"]) for _, _, _, m in rows) * 1.15)
+    max_f1 = max(55.0, max(exact_prf(m["ruspellru"])[2] for _, _, _, m in rows) * 1.15)
 
     for idx, (key, label, is_main, m) in enumerate(rows):
         y = start_y + idx * row_h
         r1 = m["ruspellru"]
         r2 = m.get("multidomain")
-        f1_1 = float(r1["f1"])
-        f1_2 = float(r2["f1"]) if r2 else None
-        broken = float(r1["broken_rate_pct"])
+        _, _, f1_1, broken = exact_prf(r1)
+        f1_2 = exact_prf(r2)[2] if r2 else None
         wps = float(m["words_per_sec"])
         rss = float(m["peak_rss_mb"])
 
@@ -234,16 +253,19 @@ def render_benchmark(theme_name: str, t: dict[str, str], results: dict) -> str:
 
 def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
     env = results["environment"]
+    ru_ver = env.get("ruspell_version", "0.1.0")
     layout = results["layout_benchmark"]
     models = {m["key"]: m for m in results["models"] if m.get("status") == "ok"}
     ru = models["ruspell_safe"]
+    _, _, ru_f1_1, ru_brk_1 = exact_prf(ru["ruspellru"])
+    _, _, ru_f1_2, _ = exact_prf(ru["multidomain"])
 
     W, H = 960, 326
     out: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="Архитектура конвейера ruspell">',
-        "<title>Архитектура конвейера ruspell: Zero-Harm защита, раскладка EN↔RU, байтовая арена SymSpell и Noisy Channel</title>",
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="Архитектура конвейера ruspell {esc(ru_ver)}">',
+        f"<title>Архитектура конвейера ruspell {esc(ru_ver)}: Zero-Harm защита, раскладка EN↔RU, байтовая арена SymSpell и Noisy Channel</title>",
         f'<rect width="{W}" height="{H}" rx="14" fill="{t["bg"]}" stroke="{t["border"]}" stroke-width="1"/>',
-        f'<text x="28" y="34" font-family="{FONT}" font-size="17.5" font-weight="700" fill="{t["ink"]}">Архитектура конвейера ruspell</text>',
+        f'<text x="28" y="34" font-family="{FONT}" font-size="17.5" font-weight="700" fill="{t["ink"]}">Архитектура конвейера ruspell {esc(ru_ver)}</text>',
         f'<text x="28" y="58" font-family="{FONT}" font-size="11.5" fill="{t["muted"]}">Корректор опечаток, склеек и раскладки по принципу «не навреди» на чистом Go (stdlib)</text>',
         f'<rect data-pill="1" x="720" y="15" width="216" height="26" rx="13" fill="{t["blue_soft"]}" stroke="{t["blue"]}" stroke-opacity="0.35"/>',
         f'<text x="828" y="32" text-anchor="middle" font-family="{FONT}" font-size="11.5" font-weight="700" fill="{t["blue"]}">0 зависимостей · 0 GC pointers</text>',
@@ -340,12 +362,12 @@ def render_pipeline(theme_name: str, t: dict[str, str], results: dict) -> str:
         ),
         (
             "Защита чистых слов (Safe)",
-            f"Broken {ru['ruspellru']['broken_rate_pct']:.2f}% · Раскладка {layout['clean_broken_pct']:.2f}% ({fmt_int(layout['clean_sentences'])} стр.)",
+            f"Broken {ru_brk_1:.2f}% · Раскладка {layout['clean_broken_pct']:.2f}% ({fmt_int(layout['clean_sentences'])} стр.)",
             t["green"],
         ),
         (
             "Качество и скорость (1 поток)",
-            f"F1 {ru['ruspellru']['f1']:.1f}% / {ru['multidomain']['f1']:.1f}% · {fmt_int(int(round(ru['words_per_sec'])))} слов/с",
+            f"F1 {ru_f1_1:.1f}% / {ru_f1_2:.1f}% · {fmt_int(int(round(ru['words_per_sec'])))} слов/с",
             t["blue"],
         ),
     ]

@@ -779,6 +779,26 @@ def fmt_int(n: int | float) -> str:
     return f"{int(round(n)):,}".replace(",", " ")
 
 
+def _exact_prf(ds: dict) -> tuple[float, float, float, float]:
+    """Compute unrounded (precision, recall, f1, broken_rate_pct) directly from raw counts."""
+    if "tp" in ds and "gold_edits" in ds and "clean_words" in ds:
+        tp = int(ds["tp"])
+        att = tp + int(ds["wrong_fix_on_typo"]) + int(ds["broken_clean"]) + int(ds.get("extra_insertions", 0))
+        ge = int(ds["gold_edits"])
+        cw = int(ds["clean_words"])
+        p = (100.0 * tp / att) if att > 0 else 100.0
+        r = (100.0 * tp / ge) if ge > 0 else 0.0
+        f1 = (2.0 * p * r / (p + r)) if (p + r) > 0 else 0.0
+        brk = (100.0 * int(ds["broken_clean"]) / cw) if cw > 0 else 0.0
+        return p, r, f1, brk
+    return (
+        float(ds.get("precision", 0.0)),
+        float(ds.get("recall", 0.0)),
+        float(ds.get("f1", 0.0)),
+        float(ds.get("broken_rate_pct", 0.0)),
+    )
+
+
 def render_results_md(report: dict) -> str:
     env = report["environment"]
     ov = report["dataset_overlap"]
@@ -834,11 +854,16 @@ def render_results_md(report: dict) -> str:
         r1 = m["ruspellru"]
         r2 = m["multidomain"]
         r3 = m["ruspellgold_subset"]
-        r1_s = f"{r1['precision']:.1f} / {r1['recall']:.1f} / **{r1['f1']:.1f}**"
-        r1_b_exact = (100.0 * r1["broken_clean"] / r1["clean_words"]) if r1["clean_words"] else 0.0
-        r2_s = f"{r2['precision']:.1f} / {r2['recall']:.1f} / **{r2['f1']:.1f}**" if r2 else "—"
-        r2_b = f"{(100.0 * r2['broken_clean'] / r2['clean_words']):.2f}%" if (r2 and r2["clean_words"]) else "—"
-        r3_f1 = f"**{r3['f1']:.1f}**" if r3 else "—"
+        r1_p, r1_r, r1_f1, r1_b_exact = _exact_prf(r1)
+        r1_s = f"{r1_p:.1f} / {r1_r:.1f} / **{r1_f1:.1f}**"
+        if r2:
+            r2_p, r2_r, r2_f1, r2_b_exact = _exact_prf(r2)
+            r2_s = f"{r2_p:.1f} / {r2_r:.1f} / **{r2_f1:.1f}**"
+            r2_b = f"{r2_b_exact:.2f}%" if r2.get("clean_words") else "—"
+        else:
+            r2_s = "—"
+            r2_b = "—"
+        r3_f1 = f"**{_exact_prf(r3)[2]:.1f}**" if r3 else "—"
         sp_s = "—" if m.get("key") == "noop" else fmt_int(m["words_per_sec"])
         if m.get("speed_sample_sentences"):
             sp_s += f" *(на {m['speed_sample_sentences']} стр.)*"

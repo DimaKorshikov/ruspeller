@@ -265,6 +265,12 @@ func (m *unigramModel) suggestSplit(q, prevCtx, nextCtx string, opts Options) (s
 			continue
 		}
 
+		// Productive bound compound component ("инвест-" is never a standalone Russian word in
+		// normal prose; a noisy bigram like "инвест стандарту" must not split a solid compound).
+		if w1 == "инвест" {
+			continue
+		}
+
 		// Both parts have >= 2 runes
 		if bf >= minBigramPairBF || (bf > 0 && r1Len >= 4 && r2Len >= 4) {
 			if f1 < 25 || f2 < 25 {
@@ -343,7 +349,7 @@ func isSolidRussianCompoundPrefix(left string) bool {
 	case "полу", "авто", "авиа", "аудио", "видео", "фото", "ультра", "супер", "гипер",
 		"микро", "макро", "мега", "само", "электро", "анти", "квази", "псевдо", "евро",
 		"термо", "гидро", "аэро", "агро", "турбо", "нейро", "крипто", "кибер",
-		"мото", "вело", "кино", "радио", "теле", "медиа", "тепло", "прямо":
+		"мото", "вело", "кино", "радио", "теле", "медиа", "тепло", "прямо", "инвест":
 		return true
 	}
 	return false
@@ -614,10 +620,19 @@ func (e *Engine) tryMergeTokens(
 
 	// 3a. At least one fragment is OOV ("време ни" -> "времени", "полу слова" -> "полуслова")
 	if !v0 || !v1 {
+		// Direct 2->1 merge guard: never glue a valid Russian word onto a trailing single-letter
+		// OOV token. Protects abbreviations ("по п. 2", "до н. э.", "но т.к.", "Ну т.е.",
+		// "на м. Сокольники", "по д. 12"), sizes/units ("на м", "размер м и л", "больше м"),
+		// uppercase designations ("до М", "за Л"), and colloquial particles ("что б", "но ж", "у ж").
+		// Genuine split words like "жизн ь" -> "жизнь" or "приве т" -> "привет" have !v0, and
+		// 3->1 severely fragmented splits ("в ме сте" -> "вместе", "до л г" -> "долг") run in step 1.
+		if v0 && !v1 && t1.RuneLen == 1 {
+			return mergeProposal{}, false
+		}
 		// Never glue a single uppercase Cyrillic designation letter onto an already-valid
-		// Russian word ("Б или", "ТИПА Б ИЛИ", "РАЗМЕР ОТ S ДО М", "ДО М", "ЗА Л").
+		// Russian word ("Б или", "ТИПА Б ИЛИ").
 		// Genuine sentence-start splits ("П ривет", "С пасибо") have an OOV right fragment !v1.
-		if (isSingleUpperLetter(t0.Text) && !v0 && v1) || (isSingleUpperLetter(t1.Text) && v0 && !v1) {
+		if isSingleUpperLetter(t0.Text) && !v0 && v1 {
 			return mergeProposal{}, false
 		}
 		// Never glue an OOV typo onto a following single-letter Russian preposition/conjunction
@@ -769,7 +784,7 @@ func isRussianCompoundPrefix(w string) bool {
 		"металло", "стекло", "дерево", "тепло", "водо", "свето", "звуко", "цвето",
 		"масло", "солнце", "воздухо", "бензо", "дизель", "паро", "пневмо", "вибро",
 		"инфо", "моно", "поли", "мульти", "стерео", "орто", "ретро", "робо", "техно",
-		"спец", "спорт", "строй", "пром", "гос", "рос", "кофе",
+		"спец", "спорт", "строй", "пром", "гос", "рос", "инвест", "кофе",
 		"хлебо", "мясо", "рыбо", "лесо", "судо", "машино", "приборо", "станко",
 		"одно", "двух", "трех", "четырех", "пяти", "шести", "семи", "восьми", "девяти", "десяти", "сто", "тысяче",
 		"много", "мало", "высоко", "низко", "широко", "глубоко", "быстро", "долго",
