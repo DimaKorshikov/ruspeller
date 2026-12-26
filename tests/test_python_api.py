@@ -1247,6 +1247,163 @@ with RuSpell({str(ROOT / "model")!r}) as sp:
         ):
             self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
 
+    def test_v057_feedback_and_systemic_fixes(self) -> None:
+        keep_cases = (
+            # Systemic numeric SKU/model-code layout guard (ruspell.go)
+            "ctk 496",
+            "lfh 0327",
+            "hjr 3 ff s h",
+            "купить lfh 0327",
+            "шланг радиатора lfh 0327 цена",
+            "реле hjr 3 ff s h",
+            "496 ctk",
+            "ctk\u00a0496",
+            "ctk 496 lfh 0327",
+            # Systemic "сверх" compound prefixoid guard (segment.go)
+            "В парламент внесен законопроект о налоге на сверхдоходы физических лиц",
+            "на сверхдоходы физических лиц",
+            "сверхвыручка",
+            "сверхнагрузка",
+            "сверхрентабельность",
+            # Completed oblique tech paradigms & curated Layer-2 paradigms / comparatives / public names
+            "мужчина ехал на электросамокате по набережной",
+            "передвижение на электросамокатах ограничили",
+            "управление электросамокатом в парке",
+            "турнир по паделу прошел на паделе в зале",
+            "тональный кушон в кушоне",
+            "новый шоппер и покупка в шоппере",
+            "хелат магния в хелате",
+            "трегер на трегере",
+            "в ведомстве рассказали о ночном сбитии беспилотников",
+            "аналитики обсудили политические хотелки сторон",
+            "пока за окном дубак, выращиваем зелень дома",
+            "щенка американской акиты нашли волонтеры",
+            "после условки гражданин вернулся домой",
+            "на провокацию сразу прилетела ответка",
+            "специалисты стали востребованнее на рынке труда",
+            "рацион стал сбалансированнее, а эффект выраженнее",
+            "решения стали осмысленнее, структурированнее и продуманнее",
+            "Лепсу нагадали перемены в новом году",
+            "Роднина оценила новую инициативу",
+            "Навка рассказала о подготовке шоу",
+            "Ямаль получил травму перед матчем",
+            "Никола Зимний отмечается 19 декабря",
+            "Визит Никола Пашиняна на выставку",
+            "ролик про сикс севен стал популярным",
+            # rulemma v0.8.5 (2026.12.15) hyphenated modern lexicon sync
+            "замена кран-буксы в смесителе",
+            "подобрать кран-буксу для крана",
+        )
+        for prof in ("safe", "balanced"):
+            for text in keep_cases:
+                res = self.sp.check(text, profile=prof)
+                self.assertFalse(res.changed, f"profile={prof} changed {text!r} -> {res.corrected!r}")
+                self.assertEqual(res.corrected, text, f"profile={prof} corrected {text!r} -> {res.corrected!r}")
+            self.assertEqual(self.sp.fix("fr, 32700", profile=prof), "акб 32700")
+            self.assertEqual(self.sp.fix("l;b 20", profile=prof), "джи 20")
+            self.assertEqual(self.sp.fix("rfr 100", profile=prof), "как 100")
+            self.assertEqual(self.sp.fix("сверхнормы", profile=prof), "сверх нормы")
+            self.assertEqual(self.sp.fix("сверхплана", profile=prof), "сверх плана")
+            self.assertEqual(
+                self.sp.fix("gjltkrb bp lthtdf yf yjdsqujl vfkmxbre", profile=prof),
+                "поделки из дерева на новый год мальчику",
+            )
+            self.assertEqual(
+                self.sp.fix("ndjhxtcrbt buhirb kz ltntq 9-10 ktn yf cfqnt", profile=prof),
+                "творческие buhirb kz детей 9-10 лет на сайте",
+            )
+            self.assertEqual(self.sp.fix("samsung d rfr nfr", profile=prof), "samsung d как так")
+            self.assertEqual(self.sp.fix("Canon 5 D, rfr regbnm", profile=prof), "Canon 5 D, как купить")
+            self.assertEqual(self.sp.fix("iphone 5 c rfr regbnm", profile=prof), "iphone 5 c как купить")
+            self.assertEqual(self.sp.fix("samsung z b rfr nfr", profile=prof), "samsung z b как так")
+            self.assertEqual(self.sp.fix("rfr regbnm c 5 iphone", profile=prof), "как купить c 5 iphone")
+            self.assertEqual(self.sp.fix("Casio ctk b, rfr regbnm", profile=prof), "Casio ctk b, как купить")
+            self.assertEqual(self.sp.fix("rfr regbnm b ctk Casio", profile=prof), "как купить b ctk Casio")
+            self.assertEqual(self.sp.fix("casio ctk c rfr regbnm", profile=prof), "casio ctk c как купить")
+            self.assertEqual(self.sp.fix("shimano xtr c, rfr regbnm", profile=prof), "shimano xtr c, как купить")
+            self.assertEqual(self.sp.fix("logitech keys c rfr regbnm", profile=prof), "logitech keys c как купить")
+            self.assertEqual(self.sp.fix("Casio fr, b rfr regbnm", profile=prof), "Casio fr, b как купить")
+            self.assertEqual(self.sp.fix("Casio ctk xtr b rfr regbnm", profile=prof), "Casio ctk xtr и как купить")
+            self.assertEqual(self.sp.fix("logitech keys 5 b rfr regbnm", profile=prof), "logitech keys 5 и как купить")
+            self.assertEqual(self.sp.fix("496 ctk: regbnm", profile=prof), "496 ctk: купить")
+            self.assertEqual(self.sp.fix("496 ctk; regbnm", profile=prof), "496 ctk; купить")
+            self.assertEqual(self.sp.fix("496 cnf: regbnm", profile=prof), "496 cnf: купить")
+            self.assertEqual(self.sp.fix("496 cnf; regbnm", profile=prof), "496 cnf; купить")
+            self.assertEqual(self.sp.fix("496 hfl: regbnm", profile=prof), "496 hfl: купить")
+            self.assertEqual(self.sp.fix("496 hfl; regbnm", profile=prof), "496 hfl; купить")
+            self.assertEqual(self.sp.fix("496 ctk… regbnm", profile=prof), "496 ctk… купить")
+            self.assertEqual(self.sp.fix("ctk 496… regbnm", profile=prof), "ctk 496… купить")
+            self.assertEqual(self.sp.fix("yj; b", profile=prof), "нож и")
+            self.assertEqual(self.sp.fix("k.,k. b", profile=prof), "люблю и")
+            self.assertEqual(self.sp.fix("Casio yj; b regbnm", profile=prof), "Casio yj; и купить")
+            self.assertEqual(self.sp.fix("Casio yj; ctk 496", profile=prof), "Casio yj; ctk 496")
+            self.assertEqual(self.sp.fix("ue; regbnm", profile=prof), "ue; купить")
+            self.assertEqual(self.sp.fix("regbnm ue;", profile=prof), "купить гуж")
+            self.assertEqual(self.sp.fix("Yjdsqujl. Вручка приехала", profile=prof), "Новый год. Внучка приехала")
+            self.assertEqual(self.sp.fix("regbnmntktajy. Довери пять лет", profile=prof), "купить телефон. Дочери пять лет")
+            self.assertEqual(self.sp.fix("regbnmntktajy довери", profile=prof), "купить телефон доверия")
+            self.assertEqual(self.sp.fix("regbnmntktajy довери", profile=prof, by_words=True), "купить телефон дочери")
+            self.assertEqual(self.sp.fix("regbnmntktajy довери", profile=prof, disable_split=True), "купитьтелефон дочери")
+            self.assertEqual(self.sp.fix("regbnmntktajy довери", profile=prof, disable_segmentation=True), "купитьтелефон дочери")
+            self.assertEqual(self.sp.fix("rnjnj пришел", profile=prof), "кто-то пришел")
+            self.assertEqual(self.sp.fix("они могнут прийти", profile=prof), "они могут прийти")
+            self.assertEqual(self.sp.fix("новые подобности происшествия", profile=prof), "новые подробности происшествия")
+        self.assertEqual(self.sp.fix_layout("ctk 496"), "ctk 496")
+        self.assertEqual(self.sp.fix_layout("ctk\u00a0496"), "ctk\u00a0496")
+        self.assertEqual(self.sp.fix_layout("lfh 0327"), "lfh 0327")
+        self.assertEqual(self.sp.fix_layout("hjr 3 ff s h"), "hjr 3 ff s h")
+        self.assertEqual(self.sp.fix_layout("496 ctk: regbnm"), "496 ctk: купить")
+        self.assertEqual(self.sp.fix_layout("496 cnf; regbnm"), "496 cnf; купить")
+        self.assertEqual(self.sp.fix_layout("496 hfl: regbnm"), "496 hfl: купить")
+        self.assertEqual(self.sp.fix_layout("496 ctk… regbnm"), "496 ctk… купить")
+        self.assertEqual(self.sp.fix_layout("Canon 5 D, rfr regbnm"), "Canon 5 D, как купить")
+        self.assertEqual(self.sp.fix_layout("iphone 5 c rfr regbnm"), "iphone 5 c как купить")
+        self.assertEqual(self.sp.fix_layout("samsung z b rfr nfr"), "samsung z b как так")
+        self.assertEqual(self.sp.fix_layout("Casio ctk b, rfr regbnm"), "Casio ctk b, как купить")
+        self.assertEqual(self.sp.fix_layout("rfr regbnm b ctk Casio"), "как купить b ctk Casio")
+        self.assertEqual(self.sp.fix_layout("shimano xtr c, rfr regbnm"), "shimano xtr c, как купить")
+        self.assertEqual(self.sp.fix_layout("logitech keys c rfr regbnm"), "logitech keys c как купить")
+        self.assertEqual(self.sp.fix_layout("regbnmntktajy довери"), "купитьтелефон довери")
+        self.assertEqual(self.sp.fix_layout("партнеров Rbtdf"), "партнеров Киева")
+        # Structured check metadata parity: protected SKU + emoji coordinates
+        res_sku = self.sp.check("496 cnf: regbnm")
+        self.assertEqual(res_sku.corrected, "496 cnf: купить")
+        self.assertEqual(len(res_sku.corrections), 1)
+        self.assertEqual(res_sku.corrections[0].word, "regbnm")
+        self.assertEqual(res_sku.corrections[0].corrected, "купить")
+        self.assertEqual(res_sku.corrections[0].byte_start, 9)
+        self.assertEqual(res_sku.corrections[0].byte_end, 15)
+        res_emoji = self.sp.check("🚀 yjdsqujl.")
+        self.assertEqual(res_emoji.corrected, "🚀 новый год.")
+        self.assertEqual(len(res_emoji.corrections), 1)
+        c0 = res_emoji.corrections[0]
+        self.assertEqual((c0.kind, c0.word, c0.corrected), ("layout", "yjdsqujl", "новый год"))
+        self.assertEqual((c0.pos, c0.len, c0.byte_start, c0.byte_end, c0.utf16_pos, c0.utf16_len), (2, 8, 5, 13, 3, 8))
+        for oov in ("сверхвыручка", "сверхрентабельность", "могнут", "холодъ"):
+            self.assertFalse(self.sp.in_vocab(oov), f"expected in_vocab({oov!r}) == False")
+        with self.sp.with_whitelist(["холодъ"]) as wl:
+            self.assertEqual(wl.fix("производитель мороженого холодъ"), "производитель мороженого холодъ")
+        for good in (
+            "электросамокате",
+            "сверхдоходы",
+            "сбитии",
+            "востребованнее",
+            "хотелки",
+            "дубак",
+            "акиты",
+            "условки",
+            "ответка",
+            "лепсу",
+            "роднина",
+            "навка",
+            "ямаль",
+            "никола",
+            "севен",
+            "сикс",
+            "кран-буксы",
+        ):
+            self.assertTrue(self.sp.in_vocab(good), f"expected in_vocab({good!r}) == True")
+
 
 if __name__ == "__main__":
     unittest.main()

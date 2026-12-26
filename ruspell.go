@@ -1245,16 +1245,528 @@ func (e *Engine) Check(text string) Result {
 	return e.CheckWithOptions(text, e.opts)
 }
 
-// hasClauseBoundary returns true when the text between two adjacent tokens crosses
-// a newline or sentence/clause separator so layout context never leaks across lines.
+// hasClauseBoundary returns true when the text crosses a newline or sentence/clause separator
+// (including Unicode ellipsis and dashes) so layout context never leaks across boundaries.
 func hasClauseBoundary(gap string) bool {
+	if gap == "" {
+		return false
+	}
+	hasNonASCII := false
 	for i := 0; i < len(gap); i++ {
-		switch gap[i] {
+		b := gap[i]
+		if b >= utf8.RuneSelf {
+			hasNonASCII = true
+			continue
+		}
+		switch b {
 		case '\n', '\r', '.', '!', '?', ';', ':', '(', ')', '[', ']':
 			return true
 		}
 	}
-	return strings.Contains(gap, "—") || strings.Contains(gap, "–")
+	if !hasNonASCII {
+		return false
+	}
+	return strings.Contains(gap, "…") || strings.Contains(gap, "—") || strings.Contains(gap, "–")
+}
+
+func isLayoutOuterPunctRune(r rune) bool {
+	switch r {
+	case '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '"',
+		'…', '—', '–', '»', '”':
+		return true
+	}
+	return false
+}
+
+// tokenExternalSuffix returns the trailing punctuation of tok that stays OUTSIDE any
+// accepted layout conversion. Special tokens (URL, email, HTML/tags) stay opaque ("").
+// An unpromoted ambiguous decision or cancelled decision leaves trailing punctuation external.
+func tokenExternalSuffix(t token, d layoutDecision) string {
+	if t.Kind != tokWord {
+		return ""
+	}
+	s := t.Text
+	if d.convert && d.trimmedEnd > 0 && d.trimmedEnd <= len(s) {
+		return s[d.trimmedEnd:]
+	}
+	end := len(s)
+	for end > 0 {
+		b := s[end-1]
+		if b < utf8.RuneSelf {
+			if !isLayoutOuterPunctRune(rune(b)) {
+				break
+			}
+			end--
+			continue
+		}
+		r, sz := utf8.DecodeLastRuneInString(s[:end])
+		if !isLayoutOuterPunctRune(r) {
+			break
+		}
+		end -= sz
+	}
+	return s[end:]
+}
+
+func unconvertedLatinCore(t token, d layoutDecision) (string, bool) {
+	if t.Kind != tokWord || d.convert || d.ambiguous || !isAllASCII(t.Text) || hasDigit(t.Text) {
+		return "", false
+	}
+	suffix := tokenExternalSuffix(t, d)
+	core := t.Text[:len(t.Text)-len(suffix)]
+	if core == "" || !isPureLatinWord(core) {
+		return "", false
+	}
+	return core, true
+}
+
+func exposesBoundaryOnCancel(t token, d layoutDecision) bool {
+	return d.convert &&
+		d.trailingPunctOnly &&
+		!hasClauseBoundary(tokenExternalSuffix(t, d)) &&
+		hasClauseBoundary(tokenExternalSuffix(t, layoutDecision{}))
+}
+
+func layoutBoundaryAfter(text string, left, right token, d layoutDecision) bool {
+	if hasClauseBoundary(text[left.ByteEnd:right.ByteStart]) {
+		return true
+	}
+	return left.Kind == tokWord && hasClauseBoundary(tokenExternalSuffix(left, d))
+}
+
+type layoutGapKind struct {
+	hardBoundary bool
+	plain        bool
+	horizontal   bool
+	singleComma  bool
+}
+
+func classifyLayoutGap(text string, tokens []token, decs []layoutDecision, leftIdx, rightIdx int) layoutGapKind {
+	left := tokens[leftIdx]
+	right := tokens[rightIdx]
+	gap := text[left.ByteEnd:right.ByteStart]
+	tail := tokenExternalSuffix(left, decs[leftIdx])
+	if hasClauseBoundary(gap) || hasClauseBoundary(tail) {
+		return layoutGapKind{hardBoundary: true}
+	}
+	plain := false
+	horiz := false
+	if tail == "" && len(gap) > 0 {
+		allASCIIPlain := true
+		for i := 0; i < len(gap); i++ {
+			if gap[i] != ' ' && gap[i] != '\t' {
+				allASCIIPlain = false
+				break
+			}
+		}
+		plain = allASCIIPlain
+		if plain {
+			horiz = true
+		} else {
+			horiz = isHorizontalSpaceOnly(gap)
+		}
+	}
+	singleComma := false
+	if len(gap) > 0 || len(tail) > 0 {
+		commas := 0
+		ok := true
+		for i := 0; i < len(tail); i++ {
+			if tail[i] == ',' {
+				commas++
+			} else {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			for i := 0; i < len(gap); i++ {
+				switch gap[i] {
+				case ' ', '\t':
+				case ',':
+					commas++
+				default:
+					ok = false
+				}
+				if !ok {
+					break
+				}
+			}
+		}
+		singleComma = ok && commas <= 1
+	}
+	return layoutGapKind{
+		plain:       plain,
+		horizontal:  horiz,
+		singleComma: singleComma,
+	}
+}
+
+type layoutTokenFacts struct {
+	latinAnchor  bool
+	latinBridge  bool
+	latinCoreLen int
+	ascii        bool
+	numericSKU   bool
+}
+
+// resolveLayoutDecisions runs the canonical 4-stage keyboard layout pipeline:
+//   1. Independent single-token scoring (D0) + immutable initial Latin facts.
+//   2. Left-to-right resolution of boundary-exposing trailingPunctOnly + final clause segmentation.
+//   3. Clause-local Zero-Harm cancellations (remaining trailingPunctOnly, then 2-level batched
+//      shortVowellessCollision and enPlausibleCollision guards -> D1).
+//   4. Post-cancellation bridge refresh + batched Pass-2 ambiguous promotion (-> D2).
+func (e *Engine) resolveLayoutDecisions(text string, tokens []token, opts Options, textHasLower bool, model *unigramModel) []layoutDecision {
+	n := len(tokens)
+	layoutDecs := make([]layoutDecision, n)
+	if opts.DisableLayout || n == 0 {
+		return layoutDecs
+	}
+
+	// Stage 1: Independent single-token scoring (each token scored exactly once).
+	facts := make([]layoutTokenFacts, n)
+	anyLayoutCand := false
+	for i := 0; i < n; i++ {
+		tok := tokens[i]
+		if tok.Kind != tokWord {
+			continue
+		}
+		ascii := isAllASCII(tok.Text)
+		digits := hasDigit(tok.Text)
+		facts[i].ascii = ascii
+		if digits {
+			facts[i].numericSKU = !hasCyrillic(tok.Text)
+			continue
+		}
+		var dec layoutDecision
+		if !opts.IgnoreLatin && ascii {
+			dec = e.evaluateLayoutToken(tok, opts, textHasLower, model)
+		} else if !opts.DisableRUToENLayout && isPureCyrillicWord(tok.Text) {
+			if d := e.evaluateRUToENLayoutToken(tok, opts, model); d.convert {
+				dec = d
+			}
+		} else if !opts.IgnoreLatin && hasCyrillic(tok.Text) && hasASCIIAlpha(tok.Text) {
+			if d := e.evaluateMixedScriptLayoutToken(tok, opts, model); d.convert {
+				dec = d
+			}
+		}
+		// Reject any decision with invalid trimmedEnd so boundary and Correction builders never diverge.
+		if dec.convert && (dec.trimmedEnd <= 0 || dec.trimmedEnd > len(tok.Text)) {
+			dec = layoutDecision{}
+		}
+		layoutDecs[i] = dec
+		if dec.convert || dec.ambiguous {
+			anyLayoutCand = true
+		}
+		if !opts.IgnoreLatin && ascii {
+			if core, ok := unconvertedLatinCore(tok, dec); ok {
+				facts[i].latinBridge = true
+				facts[i].latinCoreLen = len(core)
+				if len(core) >= 3 {
+					low := strings.ToLower(core)
+					if _, isProt := protectedLatinWords[low]; isProt || looksLikeEnglishOrBrand(low) {
+						facts[i].latinAnchor = true
+					}
+				}
+			}
+		}
+	}
+
+	if !anyLayoutCand {
+		return layoutDecs
+	}
+
+	// Stage 2–4: Finalize clause boundaries left-to-right, then run clause-local cancellations and Pass 2.
+	clauseStart := 0
+	for clauseStart < n {
+		// Stage 2: Resolve boundary-exposing trailingPunctOnly using already-fixed left prefix,
+		// then finalize clauseEnd via unified layoutBoundaryAfter.
+		anchorsInPrefix := 0
+		clauseEnd := clauseStart
+		for clauseEnd < n {
+			i := clauseEnd
+			if !opts.ByWords && !opts.IgnoreLatin &&
+				exposesBoundaryOnCancel(tokens[i], layoutDecs[i]) &&
+				anchorsInPrefix > 0 &&
+				i > clauseStart &&
+				facts[i-1].latinBridge &&
+				facts[i-1].latinCoreLen >= 2 &&
+				classifyLayoutGap(text, tokens, layoutDecs, i-1, i).plain {
+				layoutDecs[i] = layoutDecision{}
+			}
+			if facts[i].latinAnchor {
+				anchorsInPrefix++
+			}
+			clauseEnd++
+			if clauseEnd < n && layoutBoundaryAfter(text, tokens[i], tokens[clauseEnd], layoutDecs[i]) {
+				break
+			}
+		}
+
+		clauseLen := clauseEnd - clauseStart
+		strongRealLatin := anchorsInPrefix
+
+		// Stage 3a: Remaining non-boundary trailingPunctOnly cancellations (e.g. "Casio fr,").
+		// Tokens that would expose a hard boundary on cancel are intentionally NOT cancelled
+		// by a right-side anchor, keeping clause boundaries strictly consistent.
+		if !opts.ByWords && !opts.IgnoreLatin && strongRealLatin > 0 {
+			for i := clauseStart; i < clauseEnd; i++ {
+				dec := layoutDecs[i]
+				if dec.convert && dec.trailingPunctOnly && !exposesBoundaryOnCancel(tokens[i], dec) &&
+					i > clauseStart && facts[i-1].latinBridge && facts[i-1].latinCoreLen >= 2 &&
+					classifyLayoutGap(text, tokens, layoutDecs, i-1, i).plain {
+					layoutDecs[i] = layoutDecision{}
+				}
+			}
+		}
+
+		// Stage 3b: Clause-local Zero-Harm cancellations for shortVowellessCollision & enPlausibleCollision.
+		// Solid independent EN->RU counts are computed AFTER all trailingPunctOnly cancellations.
+		hasShortVowelless := false
+		hasEnPlausible := false
+		if !opts.ByWords && !opts.IgnoreLatin {
+			for i := clauseStart; i < clauseEnd; i++ {
+				d := layoutDecs[i]
+				if !d.convert {
+					continue
+				}
+				if d.shortVowellessCollision {
+					hasShortVowelless = true
+				}
+				if d.enPlausibleCollision {
+					hasEnPlausible = true
+				}
+			}
+		}
+		if !opts.ByWords && !opts.IgnoreLatin && (hasShortVowelless || (strongRealLatin > 0 && hasEnPlausible)) {
+			strongLongENToRU := make([]bool, clauseLen)
+			otherSolidStrongENToRU := 0
+			for i := clauseStart; i < clauseEnd; i++ {
+				d := layoutDecs[i]
+				if d.convert && d.strong && facts[i].ascii &&
+					!d.enPlausibleCollision && !d.shortVowellessCollision {
+					otherSolidStrongENToRU++
+					if d.trimmedEnd >= 4 {
+						strongLongENToRU[i-clauseStart] = true
+					}
+				}
+			}
+
+			// Level 1: Direct adjacency (distance == 1) to an independent Latin anchor,
+			// or numeric SKU neighbor when otherSolidStrongENToRU == 0.
+			cancelDirect := make([]bool, clauseLen)
+			adjStrongLongCache := make([]bool, clauseLen)
+			for i := clauseStart; i < clauseEnd; i++ {
+				k := i - clauseStart
+				dec := layoutDecs[i]
+				if !dec.convert {
+					continue
+				}
+				if dec.shortVowellessCollision {
+					adjStrongLong := (i > clauseStart && strongLongENToRU[k-1] && classifyLayoutGap(text, tokens, layoutDecs, i-1, i).plain) ||
+						(i+1 < clauseEnd && strongLongENToRU[k+1] && classifyLayoutGap(text, tokens, layoutDecs, i, i+1).plain)
+					adjStrongLongCache[k] = adjStrongLong
+					if adjStrongLong {
+						continue
+					}
+					if strongRealLatin > 0 {
+						if (i > clauseStart && facts[i-1].latinAnchor && classifyLayoutGap(text, tokens, layoutDecs, i-1, i).singleComma) ||
+							(i+1 < clauseEnd && facts[i+1].latinAnchor && classifyLayoutGap(text, tokens, layoutDecs, i, i+1).singleComma) {
+							cancelDirect[k] = true
+							continue
+						}
+					}
+					if otherSolidStrongENToRU == 0 {
+						if (i > clauseStart && facts[i-1].numericSKU && classifyLayoutGap(text, tokens, layoutDecs, i-1, i).horizontal) ||
+							(i+1 < clauseEnd && facts[i+1].numericSKU && classifyLayoutGap(text, tokens, layoutDecs, i, i+1).horizontal) {
+							cancelDirect[k] = true
+						}
+					}
+					continue
+				}
+				if strongRealLatin > 0 && dec.enPlausibleCollision {
+					if (i > clauseStart && facts[i-1].latinAnchor && classifyLayoutGap(text, tokens, layoutDecs, i-1, i).plain) ||
+						(i+1 < clauseEnd && facts[i+1].latinAnchor && classifyLayoutGap(text, tokens, layoutDecs, i, i+1).plain) {
+						cancelDirect[k] = true
+					}
+				}
+			}
+
+			// Frozen bridge mask for Level 2: initial Latin bridges + unconverted Stage-3a
+			// Latin tokens + Level-1 cancelled tokens whose post-cancel core is pure Latin.
+			bridgeForGuard := make([]bool, clauseLen)
+			for i := clauseStart; i < clauseEnd; i++ {
+				k := i - clauseStart
+				if facts[i].latinBridge {
+					bridgeForGuard[k] = true
+					continue
+				}
+				if _, ok := unconvertedLatinCore(tokens[i], layoutDecs[i]); ok {
+					bridgeForGuard[k] = true
+					continue
+				}
+				if cancelDirect[k] {
+					if _, ok := unconvertedLatinCore(tokens[i], layoutDecision{}); ok {
+						bridgeForGuard[k] = true
+					}
+				}
+			}
+
+			// Level 2: Distance == 2 to an independent Latin anchor across one frozen bridge token.
+			cancelIndirect := make([]bool, clauseLen)
+			if strongRealLatin > 0 {
+				for i := clauseStart; i < clauseEnd; i++ {
+					k := i - clauseStart
+					dec := layoutDecs[i]
+					if !dec.convert || cancelDirect[k] {
+						continue
+					}
+					if dec.shortVowellessCollision {
+						if adjStrongLongCache[k] {
+							continue
+						}
+						if i-2 >= clauseStart && bridgeForGuard[k-1] && facts[i-2].latinAnchor &&
+							classifyLayoutGap(text, tokens, layoutDecs, i-1, i).singleComma &&
+							classifyLayoutGap(text, tokens, layoutDecs, i-2, i-1).singleComma {
+							cancelIndirect[k] = true
+						} else if i+2 < clauseEnd && bridgeForGuard[k+1] && facts[i+2].latinAnchor &&
+							classifyLayoutGap(text, tokens, layoutDecs, i, i+1).singleComma &&
+							classifyLayoutGap(text, tokens, layoutDecs, i+1, i+2).singleComma {
+							cancelIndirect[k] = true
+						}
+						continue
+					}
+					if dec.enPlausibleCollision {
+						if i-2 >= clauseStart && bridgeForGuard[k-1] && facts[i-2].latinAnchor &&
+							classifyLayoutGap(text, tokens, layoutDecs, i-1, i).plain &&
+							classifyLayoutGap(text, tokens, layoutDecs, i-2, i-1).plain {
+							cancelIndirect[k] = true
+						} else if i+2 < clauseEnd && bridgeForGuard[k+1] && facts[i+2].latinAnchor &&
+							classifyLayoutGap(text, tokens, layoutDecs, i, i+1).plain &&
+							classifyLayoutGap(text, tokens, layoutDecs, i+1, i+2).plain {
+							cancelIndirect[k] = true
+						}
+					}
+				}
+			}
+
+			// Apply all cancellations in one batch.
+			for k := 0; k < clauseLen; k++ {
+				if cancelDirect[k] || cancelIndirect[k] {
+					layoutDecs[clauseStart+k] = layoutDecision{}
+				}
+			}
+		}
+
+		// Stage 4: Recompute post-cancellation Latin bridges & strongENToRU (keeping initial
+		// immutable latinAnchors and strongRealLatin), then run batched Pass-2 promotion.
+		strongENToRU := 0
+		pass2LatinBridges := make([]bool, clauseLen)
+		for i := clauseStart; i < clauseEnd; i++ {
+			d := layoutDecs[i]
+			if _, ok := unconvertedLatinCore(tokens[i], d); ok {
+				pass2LatinBridges[i-clauseStart] = true
+			}
+			if d.convert && d.strong && facts[i].ascii {
+				strongENToRU++
+			}
+		}
+
+		if !opts.ByWords && !opts.IgnoreLatin && strongENToRU > 0 &&
+			(strongRealLatin == 0 || (strongENToRU >= 2 && strongENToRU > strongRealLatin)) {
+			pass2AnchorBridge := func(idx int) bool {
+				t := tokens[idx]
+				if t.Kind != tokWord || hasCyrillic(t.Text) {
+					return false
+				}
+				if pass2LatinBridges[idx-clauseStart] || facts[idx].numericSKU {
+					return true
+				}
+				d := layoutDecs[idx]
+				return facts[idx].ascii && d.ambiguous && !d.convert && !d.strong
+			}
+			pass2StrongBridge := func(idx int) bool {
+				t := tokens[idx]
+				if t.Kind != tokWord || !facts[idx].ascii {
+					return false
+				}
+				d := layoutDecs[idx]
+				return d.convert || d.ambiguous
+			}
+			nearLatinAnchor := func(idx int) bool {
+				if strongRealLatin == 0 {
+					return false
+				}
+				for step := 1; step <= 2 && idx-step >= clauseStart; step++ {
+					j := idx - step
+					if facts[j].latinAnchor {
+						return true
+					}
+					if !pass2AnchorBridge(j) {
+						break
+					}
+				}
+				for step := 1; step <= 2 && idx+step < clauseEnd; step++ {
+					j := idx + step
+					if facts[j].latinAnchor {
+						return true
+					}
+					if !pass2AnchorBridge(j) {
+						break
+					}
+				}
+				return false
+			}
+			nearStrongENToRU := func(idx int) bool {
+				for step := 1; step <= 2 && idx-step >= clauseStart; step++ {
+					j := idx - step
+					if layoutDecs[j].convert && layoutDecs[j].strong && facts[j].ascii {
+						return true
+					}
+					if !pass2StrongBridge(j) {
+						break
+					}
+				}
+				for step := 1; step <= 2 && idx+step < clauseEnd; step++ {
+					j := idx + step
+					if layoutDecs[j].convert && layoutDecs[j].strong && facts[j].ascii {
+						return true
+					}
+					if !pass2StrongBridge(j) {
+						break
+					}
+				}
+				return false
+			}
+			promote := make([]bool, clauseLen)
+			for i := clauseStart; i < clauseEnd; i++ {
+				d := layoutDecs[i]
+				if !d.ambiguous || d.convert {
+					continue
+				}
+				// If immediately preceded by a Cyrillic word (e.g. "ось z"), never convert.
+				if i > clauseStart && hasCyrillic(tokens[i-1].Text) {
+					continue
+				}
+				if nearLatinAnchor(i) {
+					continue
+				}
+				if nearStrongENToRU(i) {
+					promote[i-clauseStart] = true
+				}
+			}
+			for k := 0; k < clauseLen; k++ {
+				if promote[k] {
+					idx := clauseStart + k
+					layoutDecs[idx].convert = true
+					layoutDecs[idx].confidence = 0.85
+				}
+			}
+		}
+
+		clauseStart = clauseEnd
+	}
+
+	return layoutDecs
 }
 
 // hasSentenceEnd returns true when the gap between two adjacent tokens ends a sentence
@@ -1320,282 +1832,8 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		model = snap.model
 	}
 
-	// Pass 1 & Pass 2: Evaluate keyboard layout candidates within local sentence/line clauses
-	layoutDecs := make([]layoutDecision, len(tokens))
-	if !opts.DisableLayout {
-		// Segment token indices into local clauses broken by newlines/sentence boundaries
-		clauseStart := 0
-		for clauseStart < len(tokens) {
-			clauseEnd := clauseStart + 1
-			for clauseEnd < len(tokens) {
-				gap := text[tokens[clauseEnd-1].ByteEnd:tokens[clauseEnd].ByteStart]
-				// Also check if the previous token itself ended with sentence punct (e.g. "ghbdtn.")
-				prevTxt := tokens[clauseEnd-1].Text
-				prevHasSentEnd := len(prevTxt) > 0 && (prevTxt[len(prevTxt)-1] == '.' || prevTxt[len(prevTxt)-1] == '!' || prevTxt[len(prevTxt)-1] == '?')
-				if hasClauseBoundary(gap) || prevHasSentEnd {
-					break
-				}
-				clauseEnd++
-			}
-
-			strongENToRU := 0
-			strongRealLatin := 0
-			clauseLen := clauseEnd - clauseStart
-			latinAnchors := make([]bool, clauseLen)
-			latinBridges := make([]bool, clauseLen)
-			for i := clauseStart; i < clauseEnd; i++ {
-				tok := tokens[i]
-				if tok.Kind != tokWord || hasDigit(tok.Text) {
-					continue
-				}
-				if !opts.IgnoreLatin && isAllASCII(tok.Text) {
-					dec := e.evaluateLayoutToken(tok, opts, textHasLower, model)
-					layoutDecs[i] = dec
-					if !dec.convert && !dec.ambiguous {
-						core := strings.TrimRight(tok.Text, ".,;:!?")
-						if core != "" && isPureLatinWord(core) {
-							latinBridges[i-clauseStart] = true
-							if len(core) >= 3 {
-								low := strings.ToLower(core)
-								if _, isProt := protectedLatinWords[low]; isProt || looksLikeEnglishOrBrand(low) {
-									latinAnchors[i-clauseStart] = true
-									strongRealLatin++
-								}
-							}
-						}
-					}
-				} else if !opts.DisableRUToENLayout && isPureCyrillicWord(tok.Text) {
-					if dec := e.evaluateRUToENLayoutToken(tok, opts, model); dec.convert {
-						layoutDecs[i] = dec
-					}
-				} else if !opts.IgnoreLatin && hasCyrillic(tok.Text) && hasASCIIAlpha(tok.Text) {
-					if dec := e.evaluateMixedScriptLayoutToken(tok, opts, model); dec.convert {
-						layoutDecs[i] = dec
-					}
-				}
-			}
-
-			// Zero-Harm Latin-phrase guard (computed strictly on the initial snapshot of independent
-			// Latin anchors BEFORE counting strongENToRU and BEFORE Pass 2 ambiguous promotion):
-			//  1. Trailing-punct-only conversions ("Light Effect Key.") immediately after a real Latin token.
-			//  2. English-plausible pure-ASCII collisions ("logitech mx keys s", "keys mx logitech")
-			//     within distance <= 2 along a contiguous plain-space Latin run containing an
-			//     independent Latin anchor (len >= 3). Short tokens ("mx", "s") bridge the run
-			//     but never serve as anchors themselves. Comma stops this run.
-			//  3. Non-core 3-char vowelless Latin codes (", xtr, deore xt", "shimano xtr, deore xt",
-			//     "deore xt, xtr"): kept if directly adjacent via plain space to an independent strong
-			//     EN->RU token of length >= 4 ("fg brc pthrfkj", "rjhpbyf lkz hdd"); otherwise cancelled
-			//     when within distance <= 2 (allowing at most one comma separator) of a Latin anchor.
-			if !opts.ByWords && !opts.IgnoreLatin && strongRealLatin > 0 {
-				strongLongENToRU := make([]bool, clauseLen)
-				for i := clauseStart; i < clauseEnd; i++ {
-					d := layoutDecs[i]
-					if d.convert && d.strong && isAllASCII(tokens[i].Text) &&
-						!d.enPlausibleCollision && !d.shortVowellessCollision && d.trimmedEnd >= 4 {
-						strongLongENToRU[i-clauseStart] = true
-					}
-				}
-				isPlainSpaceGap := func(leftIdx, rightIdx int) bool {
-					lt := tokens[leftIdx].Text
-					if len(lt) > 0 {
-						switch lt[len(lt)-1] {
-						case ',', ';', ':', '.', '!', '?':
-							return false
-						}
-					}
-					gap := text[tokens[leftIdx].ByteEnd:tokens[rightIdx].ByteStart]
-					for k := 0; k < len(gap); k++ {
-						if gap[k] != ' ' && gap[k] != '\t' {
-							return false
-						}
-					}
-					return true
-				}
-				isPlainSpaceOrSingleCommaGap := func(leftIdx, rightIdx int) bool {
-					lt := tokens[leftIdx].Text
-					tail := ""
-					if d := layoutDecs[leftIdx]; d.convert && d.trimmedEnd > 0 && d.trimmedEnd <= len(lt) {
-						tail = lt[d.trimmedEnd:]
-					} else {
-						end := len(lt)
-						for end > 0 {
-							switch lt[end-1] {
-							case ',', ';', ':', '.', '!', '?':
-								end--
-							default:
-								goto tailDone
-							}
-						}
-					tailDone:
-						tail = lt[end:]
-					}
-					commas := 0
-					for k := 0; k < len(tail); k++ {
-						if tail[k] == ',' {
-							commas++
-						} else {
-							return false
-						}
-					}
-					gap := text[tokens[leftIdx].ByteEnd:tokens[rightIdx].ByteStart]
-					for k := 0; k < len(gap); k++ {
-						switch gap[k] {
-						case ' ', '\t':
-						case ',':
-							commas++
-						default:
-							return false
-						}
-					}
-					return commas <= 1
-				}
-				for i := clauseStart; i < clauseEnd; i++ {
-					dec := layoutDecs[i]
-					if !dec.convert {
-						continue
-					}
-					if dec.trailingPunctOnly && i > clauseStart && latinBridges[i-1-clauseStart] &&
-						len(tokens[i-1].Text) >= 2 && isPlainSpaceGap(i-1, i) {
-						layoutDecs[i] = layoutDecision{}
-						continue
-					}
-					if dec.shortVowellessCollision {
-						adjStrongLong := (i > clauseStart && strongLongENToRU[i-1-clauseStart] && isPlainSpaceGap(i-1, i)) ||
-							(i+1 < clauseEnd && strongLongENToRU[i+1-clauseStart] && isPlainSpaceGap(i, i+1))
-						if adjStrongLong {
-							continue
-						}
-						hasAnchor := false
-						for step := 1; step <= 2 && i-step >= clauseStart; step++ {
-							j := i - step
-							if !isPlainSpaceOrSingleCommaGap(j, j+1) {
-								break
-							}
-							if latinAnchors[j-clauseStart] {
-								hasAnchor = true
-								break
-							}
-							if !latinBridges[j-clauseStart] {
-								break
-							}
-						}
-						for step := 1; !hasAnchor && step <= 2 && i+step < clauseEnd; step++ {
-							j := i + step
-							if !isPlainSpaceOrSingleCommaGap(j-1, j) {
-								break
-							}
-							if latinAnchors[j-clauseStart] {
-								hasAnchor = true
-								break
-							}
-							if !latinBridges[j-clauseStart] {
-								break
-							}
-						}
-						if hasAnchor {
-							layoutDecs[i] = layoutDecision{}
-						}
-						continue
-					}
-					if !dec.enPlausibleCollision {
-						continue
-					}
-					hasAnchor := false
-					// Scan left along contiguous Latin run (distance <= 2)
-					for step := 1; step <= 2 && i-step >= clauseStart; step++ {
-						j := i - step
-						if !isPlainSpaceGap(j, j+1) {
-							break
-						}
-						if latinAnchors[j-clauseStart] {
-							hasAnchor = true
-							break
-						}
-						if !latinBridges[j-clauseStart] {
-							break
-						}
-					}
-					// Scan right along contiguous Latin run (distance <= 2)
-					for step := 1; !hasAnchor && step <= 2 && i+step < clauseEnd; step++ {
-						j := i + step
-						if !isPlainSpaceGap(j-1, j) {
-							break
-						}
-						if latinAnchors[j-clauseStart] {
-							hasAnchor = true
-							break
-						}
-						if !latinBridges[j-clauseStart] {
-							break
-						}
-					}
-					if hasAnchor {
-						layoutDecs[i] = layoutDecision{}
-					}
-				}
-			}
-
-			// Count strongENToRU AFTER cancelling Latin-phrase collisions so cancelled tokens
-			// never promote neighboring ambiguous tokens in Pass 2.
-			for i := clauseStart; i < clauseEnd; i++ {
-				if layoutDecs[i].strong && isAllASCII(tokens[i].Text) {
-					strongENToRU++
-				}
-			}
-
-			// Pass 2 (strictly scoped to this clause & local neighbors within distance <= 2):
-			// promote short ambiguous EN->RU tokens ("d"->"в", "yf"->"на", "z"->"я")
-			// only when reached along EN->RU tokens without crossing Cyrillic, unconverted Latin
-			// (e.g. "fe" in "cvt fe regbnm"), or non-word tokens (tags/URLs/emails), and NOT
-			// preceded by a Cyrillic word (protects "ось z", "пункт b", "витамин c").
-			if !opts.ByWords && !opts.IgnoreLatin && strongENToRU > 0 && strongRealLatin == 0 {
-				isPass2Barrier := func(idx int) bool {
-					t := tokens[idx]
-					if t.Kind != tokWord || hasCyrillic(t.Text) {
-						return true
-					}
-					d := layoutDecs[idx]
-					return !d.convert && !d.ambiguous
-				}
-				for i := clauseStart; i < clauseEnd; i++ {
-					if !layoutDecs[i].ambiguous || layoutDecs[i].convert {
-						continue
-					}
-					// If immediately preceded by a Cyrillic word (e.g. "ось z"), never convert!
-					if i > clauseStart && hasCyrillic(tokens[i-1].Text) {
-						continue
-					}
-					nearStrong := false
-					for step := 1; step <= 2 && i-step >= clauseStart; step++ {
-						j := i - step
-						if layoutDecs[j].strong && isAllASCII(tokens[j].Text) {
-							nearStrong = true
-							break
-						}
-						if isPass2Barrier(j) {
-							break
-						}
-					}
-					for step := 1; !nearStrong && step <= 2 && i+step < clauseEnd; step++ {
-						j := i + step
-						if layoutDecs[j].strong && isAllASCII(tokens[j].Text) {
-							nearStrong = true
-							break
-						}
-						if isPass2Barrier(j) {
-							break
-						}
-					}
-					if nearStrong {
-						layoutDecs[i].convert = true
-						layoutDecs[i].confidence = 0.85
-					}
-				}
-			}
-
-			clauseStart = clauseEnd
-		}
-	}
+	// Canonical 4-stage keyboard layout pipeline (D0 -> finalized boundaries -> D1 -> D2).
+	layoutDecs := e.resolveLayoutDecisions(text, tokens, opts, textHasLower, model)
 
 	var corrections []Correction
 	var prevRepeatText string
@@ -1626,8 +1864,16 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 		if i > 0 {
 			gap := text[tokens[i-1].ByteEnd:tok.ByteStart]
 			hasPlainLeftGap = isPlainSpaceBetween(text, tokens[i-1], tok)
-			prevTxt := tokens[i-1].Text
-			prevEndedSent := len(prevTxt) > 0 && (prevTxt[len(prevTxt)-1] == '.' || prevTxt[len(prevTxt)-1] == '!' || prevTxt[len(prevTxt)-1] == '?')
+			prevTok := tokens[i-1]
+			prevEndedSent := false
+			if prevTok.Kind == tokWord {
+				prevEndedSent = hasSentenceEnd(tokenExternalSuffix(prevTok, layoutDecs[i-1]))
+			} else if len(prevTok.Text) > 0 {
+				switch prevTok.Text[len(prevTok.Text)-1] {
+				case '.', '!', '?':
+					prevEndedSent = true
+				}
+			}
 			if prevEndedSent || hasSentenceEnd(gap) {
 				atSentenceStart = true
 			}
@@ -1711,11 +1957,41 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 				actualLen = len(tok.Text)
 			}
 			origSub := tok.Text[:actualLen]
+			hasTrailingPunct := actualLen < len(tok.Text)
 			fixed := dec.converted
 
-			// If EN->RU converted Cyrillic word ALSO has a typo and model is loaded, refine it!
+			// If EN->RU converted Cyrillic word ALSO has a typo or missing space/hyphen and model is loaded, refine it!
+			// When tokenizer-retained trailing punctuation stays outside actualLen (e.g. "Yjdsqujl.", "regbnmntktajy."),
+			// never pull nextCtx across the punctuation boundary or leak prevCtxWord into the next clause/sentence.
+			layoutNextCtx := nextCtx
+			if hasTrailingPunct {
+				layoutNextCtx = ""
+			}
+			nextPrevCtx := ""
 			if !opts.DisableTypos && model != nil && isPureCyrillicWord(fixed) && !model.isValid(normalizeKey(fixed)) {
-				if cands, conf, tied := model.suggestTypoWithContext(fixed, prevCtx, nextCtx, opts); len(cands) > 0 && conf >= 0.78 && !(opts.Profile == ProfileSafe && tied) {
+				cands, conf, tied := model.suggestTypoWithContext(fixed, prevCtx, layoutNextCtx, opts)
+				refined := false
+				if !opts.DisableSegmentation && !opts.DisableSplit {
+					fixedNorm := normalizeKey(fixed)
+					if !strings.ContainsRune(fixedNorm, '-') {
+						// Prefer dictionary-verified missing hyphen ("ктото" -> "кто-то") over distant edits ("киото")
+						if hyph, ok := model.suggestHyphenInsertion(fixedNorm); ok && (len(cands) == 0 || cands[0].Cost >= 0.50) {
+							fixed = preserveCase(fixed, hyph.Word)
+							refined = true
+						} else if sc, ok := model.suggestSplit(fixedNorm, prevCtx, layoutNextCtx, opts); ok {
+							allowSplit := sc.hasBigram || sc.score >= 3.0
+							if allowSplit && opts.Profile == ProfileSafe && isAllUpperLetters(fixed) && len([]rune(fixed)) <= 10 && (!sc.hasBigram || sc.bigramCnt < 500) {
+								allowSplit = false
+							}
+							if allowSplit && (len(cands) == 0 || (sc.hasBigram && cands[0].Cost >= 0.85) || (sc.hasBigram && sc.bigramCnt >= 500 && sc.score > cands[0].Score+0.5) || (!sc.hasBigram && cands[0].Cost >= 1.05 && sc.score > cands[0].Score)) {
+								fixed = preserveCase(fixed, sc.combined)
+								nextPrevCtx = normalizeContextToken(sc.w2)
+								refined = true
+							}
+						}
+					}
+				}
+				if !refined && len(cands) > 0 && conf >= 0.78 && !(opts.Profile == ProfileSafe && tied) {
 					fixed = preserveCase(fixed, cands[0].Word)
 				}
 			}
@@ -1735,7 +2011,13 @@ func (e *Engine) CheckWithOptions(text string, opts Options) Result {
 				Candidates: []string{fixed},
 			})
 			prevRepeatValid = false
-			prevCtxWord = normalizeContextToken(fixed)
+			if hasTrailingPunct {
+				prevCtxWord = ""
+			} else if nextPrevCtx != "" {
+				prevCtxWord = nextPrevCtx
+			} else {
+				prevCtxWord = normalizeContextToken(fixed)
+			}
 			continue
 		}
 

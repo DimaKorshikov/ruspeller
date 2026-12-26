@@ -629,6 +629,64 @@ class TestManifestAndModelTools(unittest.TestCase):
         self.assertEqual(uni_out, [])
         self.assertTrue(expected_v056.issubset(set(val_out)))
 
+    def test_strict_layer2_v057_paradigms_names_and_hyphenated_modern_sync(self) -> None:
+        build_mod = _load_build_model_module()
+        strict_all = set(build_mod.STRICT_LAYER2_ALL)
+        expected_v057 = {
+            # Public surnames & names (28)
+            "лепс", "лепса", "лепсу", "лепсом", "лепсе",
+            "роднина", "родниной", "родниною", "роднину", "роднине",
+            "навка", "навки", "навке", "навку", "навкой", "навкою",
+            "ямаль", "ямаля", "ямалю", "ямалем",
+            "никола", "николы", "николе", "николу", "николой", "николою",
+            "севен", "сикс",
+            # Completed oblique tech forms (37)
+            "электросамокату", "электросамокатом", "электросамокате", "электросамокатам", "электросамокатами", "электросамокатах",
+            "паделе",
+            "молду", "молде", "молдам", "молдами", "молдах",
+            "кушону", "кушоном", "кушоне", "кушонов", "кушонам", "кушонами", "кушонах",
+            "трегеру", "трегером", "трегере", "трегеров", "трегерам", "трегерами", "трегерах",
+            "шопперу", "шоппером", "шоппере", "шопперам", "шопперами", "шопперах",
+            "хелату", "хелате", "хелатам", "хелатами", "хелатах",
+            # Curated everyday/media paradigms (64)
+            "сверхдоход", "сверхдохода", "сверхдоходу", "сверхдоходом", "сверхдоходе",
+            "сверхдоходы", "сверхдоходов", "сверхдоходам", "сверхдоходами", "сверхдоходах",
+            "сбитие", "сбития", "сбитию", "сбитием", "сбитии", "сбитий", "сбитиям", "сбитиями", "сбитиях",
+            "ответка", "ответки", "ответке", "ответку", "ответкой", "ответкою", "ответок", "ответкам", "ответками", "ответках",
+            "хотелка", "хотелки", "хотелке", "хотелку", "хотелкой", "хотелкою", "хотелок", "хотелкам", "хотелками", "хотелках",
+            "акита", "акиты", "аките", "акиту", "акитой", "акитою", "акит", "акитам", "акитами", "акитах",
+            "условка", "условки", "условке", "условку", "условкой", "условкою", "условок", "условкам", "условками", "условках",
+            "дубак", "дубака", "дубаку", "дубаком", "дубаке",
+            # Attested -ннее comparatives (12)
+            "востребованнее", "сбалансированнее", "выраженнее", "осмысленнее",
+            "структурированнее", "расслабленнее", "распространеннее", "продуманнее",
+            "взвешеннее", "уравновешеннее", "раскрепощеннее", "приземленнее",
+        }
+        self.assertEqual(len(expected_v057), 141)
+        self.assertTrue(expected_v057.issubset(strict_all), f"missing v0.5.7 strict Layer-2 forms: {sorted(expected_v057 - strict_all)}")
+        # Hyphenated forms loaded via load_word_set MUST also stay strictly out of Layer 1 unigrams.
+        with tempfile.TemporaryDirectory() as tmp:
+            tsv = Path(tmp) / "modern.tsv"
+            tsv.write_text("кран-букса\nкран-буксы\nфлис\n", encoding="utf-8")
+            loaded = build_mod.load_word_set(tsv)
+            self.assertEqual(loaded, {"кран-букса", "кран-буксы", "флис"})
+        primary = {w: 100000 for w in expected_v057 | {"кран-букса", "кран-буксы"}}
+        uni_out, val_out, _ = build_mod.partition_model_layers(
+            primary_raw=primary,
+            oc_clean=set(primary.keys()),
+            oc_hyph=set(),
+            oc_decl_abbr=set(),
+            modern_words=set(primary.keys()),
+            builtin_abbrevs=set(primary.keys()),
+            builtin_tech_floors={"кран-букса": 200},
+            blacklist=set(),
+            strict_layer2_forms=strict_all,
+            max_unigrams=300,
+            min_valid_count=2,
+        )
+        self.assertEqual(uni_out, [])
+        self.assertTrue((expected_v057 | {"кран-букса", "кран-буксы"}).issubset(set(val_out)))
+
     def test_reuse_rivals_rejects_incomplete_or_missing_fingerprints(self) -> None:
         spec = importlib.util.spec_from_file_location("compare_models_mod", ROOT / "benchmarks" / "compare_models.py")
         cm = importlib.util.module_from_spec(spec)

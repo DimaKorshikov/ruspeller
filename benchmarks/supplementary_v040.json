@@ -1,76 +1,76 @@
 {
-  "version": "0.5.6",
+  "version": "0.5.7",
   "python_batch_50k_lines": {
-    "eval_version": "0.5.6",
-    "model_version": "2026.12.12",
+    "eval_version": "0.5.7",
+    "model_version": "2026.12.13",
     "source": "50,000 lines cycled from open SAGE test sets (RUSpellRU + MultidomainGold)",
     "total_lines": 50000,
     "total_words": 1171435,
     "chunk_size_fix": 8192,
     "chunk_size_layout": 16384,
-    "fix_batch_words_per_sec": 111227,
-    "fix_batch_lines_per_sec": 4747,
-    "fix_layout_batch_words_per_sec": 338946
+    "fix_batch_words_per_sec": 755794,
+    "fix_batch_lines_per_sec": 32259,
+    "fix_layout_batch_words_per_sec": 2408619
   },
   "wasm_browser_profiles": {
-    "eval_version": "0.5.6",
-    "model_version": "2026.12.12",
+    "eval_version": "0.5.7",
+    "model_version": "2026.12.13",
     "memory_metric": "WASM linear memory (instance.exports.mem.buffer.byteLength, MiB)",
     "sizes": {
-      "thin_raw_mb": 3.28,
-      "thin_gz_kb": 949.3,
-      "core_raw_mb": 4.11,
-      "core_gz_kb": 1167.5,
+      "thin_raw_mb": 3.3,
+      "thin_gz_kb": 953.9,
+      "core_raw_mb": 4.13,
+      "core_gz_kb": 1171.9,
       "unigrams_gz_kb": 301.8,
-      "full_model_kb": 4946.6
+      "full_model_kb": 4946.8
     },
     "web_worker_1x": {
       "context": "Playwright Chromium dedicated Web Worker (1x CPU, UI responsiveness via requestAnimationFrame)",
       "thin": {
-        "wire_kb": 949.3,
-        "boot_ms": 189.9,
+        "wire_kb": 953.9,
+        "boot_ms": 26.3,
         "load_model_ms": 0,
-        "call_p50_ms": 0.3,
+        "call_p50_ms": 0.2,
         "wasm_linear_mem_mb": 25.9,
-        "main_thread_max_frame_ms": 16.8
+        "main_thread_max_frame_ms": 16.7
       },
       "core_unigrams": {
-        "wire_kb": 1469.3,
-        "boot_ms": 162.3,
-        "load_model_ms": 10068,
-        "call_p50_ms": 0.6,
-        "wasm_linear_mem_mb": 126.1,
+        "wire_kb": 1473.7,
+        "boot_ms": 22,
+        "load_model_ms": 1525.6,
+        "call_p50_ms": 0.2,
+        "wasm_linear_mem_mb": 118.2,
         "main_thread_max_frame_ms": 16.8
       },
       "core_full": {
-        "wire_kb": 6114.1,
-        "boot_ms": 183.1,
-        "load_model_ms": 46021.3,
-        "call_p50_ms": 0.5,
-        "wasm_linear_mem_mb": 214.1,
-        "main_thread_max_frame_ms": 66.7
+        "wire_kb": 6118.7,
+        "boot_ms": 20.7,
+        "load_model_ms": 7747.3,
+        "call_p50_ms": 0.2,
+        "wasm_linear_mem_mb": 222.2,
+        "main_thread_max_frame_ms": 16.8
       }
     },
     "main_thread_direct_cpu_4x": {
       "context": "Playwright Chromium mobile viewport (390x844), direct main-thread execution under CDP Emulation.setCPUThrottlingRate(4)",
       "thin": {
-        "wire_kb": 949.3,
-        "boot_ms": 532.6,
+        "wire_kb": 953.9,
+        "boot_ms": 72.3,
         "load_model_ms": 0,
-        "call_p50_ms": 8.8,
+        "call_p50_ms": 0.8,
         "wasm_linear_mem_mb": 25.9
       },
       "core_unigrams": {
-        "wire_kb": 1469.3,
-        "boot_ms": 1087.9,
-        "load_model_ms": 39968.8,
-        "call_p50_ms": 15.4,
-        "wasm_linear_mem_mb": 118.1
+        "wire_kb": 1473.7,
+        "boot_ms": 78.9,
+        "load_model_ms": 7447.1,
+        "call_p50_ms": 1,
+        "wasm_linear_mem_mb": 118.2
       }
     }
   },
   "verified_4domain_eval_summary": {
-    "eval_version": "0.5.6",
+    "eval_version": "0.5.7",
     "rows_total": 617,
     "clean_rows": 566,
     "clean_words_total": 3251,
@@ -147,6 +147,15 @@
       }
     },
     "results": [
+      {
+        "model": "ruspell 0.5.7 (Safe, Go)",
+        "precision": 44.44,
+        "recall": 78.69,
+        "f1": 56.8,
+        "broken_rate_clean_pct": 1.69,
+        "news_clean_broken_pct": 0.0,
+        "layout_recall_pct": 96.4
+      },
       {
         "model": "ruspell 0.5.6 (Safe, Go)",
         "precision": 44.44,
@@ -292,6 +301,6 @@
         "layout_recall_pct": 0.0
       }
     ],
-    "model_version": "2026.12.12"
+    "model_version": "2026.12.13"
   }
 }
